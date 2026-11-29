@@ -2,6 +2,8 @@
 
 On the Mac, choose **Tools → Sign in with Google**. On the iPhone, tap **Sign in with Google**, choose the same account, then tap **Return to donkie**. Open a deck as soon as its name appears. donkie fetches the first cards and the media needed to show them, then caches the rest of that deck while the app is open. To prepare every deck for offline study, choose **Account → Download all decks for offline study** and wait for **All decks available offline**.
 
+Tap the arrow beside a parent deck to show or hide its subdecks. Tap a deck name to study it, including its descendants. Search finds decks inside collapsed branches.
+
 Create and edit decks on the Mac. The Mac publishes active cards, subdecks and their local media to the account’s library. Both devices exchange practice progress automatically while open. To sync immediately, choose **Tools → Sync donkie now** on the Mac or tap **Sync now** on the iPhone.
 
 **New** counts unseen cards, **Learning** counts cards seen and still in progress, and **Done** counts cards marked correct. **Wrong** moves a card to the next pass. **Right** completes it for this session. You finish the whole first pass before any misses return. Starting the deck again after completion resets its counts on both devices.

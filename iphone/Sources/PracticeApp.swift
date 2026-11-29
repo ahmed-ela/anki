@@ -65,17 +65,12 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            List((sync.entries + decks).filter {search.isEmpty || $0.title.localizedCaseInsensitiveContains(search)}) { deck in
-                Button {TimingProbe.tapped();path.append(deck)} label: {
-                    HStack { VStack(alignment: .leading, spacing: 4) {
-                        Text(deck.title).font(.headline)
-                        if let totals = deck.scope.flatMap({ sync.counts[$0] }) ?? counts[deck.exportID] {
-                            CounterRow(counts: totals)
-                        }
-                    }
-                    Spacer(); Image(systemName:"chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary) }.contentShape(Rectangle())
-                }.buttonStyle(.plain)
-            }
+            DeckOutlineList(entries: sync.entries + decks, search: search, counts: { deck in
+                deck.scope.flatMap { sync.counts[$0] } ?? counts[deck.exportID]
+            }, study: { deck in
+                TimingProbe.tapped()
+                path.append(deck)
+            })
             .overlay {
                 if decks.isEmpty && sync.entries.isEmpty {
                     ContentUnavailableView {

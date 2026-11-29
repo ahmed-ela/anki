@@ -113,6 +113,87 @@ final class PracticeUITests: XCTestCase {
         Thread.sleep(forTimeInterval:2)
     }
 
+    func testImportedSubdeckWithMissingParent() throws {
+        let app = XCUIApplication()
+        let root = "! Outline " + UUID().uuidString
+        let name = root + "::Chapter::Lesson"
+        app.open(try makeDeck(title: name))
+        XCTAssertTrue(app.buttons["Show answer"].waitForExistence(timeout: 12))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let expandRoot = app.buttons["Expand " + root]
+        XCTAssertTrue(expandRoot.waitForExistence(timeout: 8))
+        expandRoot.tap()
+        app.buttons["Expand Chapter"].tap()
+        let lesson = app.buttons.containing(.staticText, identifier: "Lesson").firstMatch
+        XCTAssertTrue(lesson.waitForExistence(timeout: 5))
+        lesson.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Card 1"].waitForExistence(timeout: 8))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["Collapse " + root].tap()
+        XCTAssertFalse(lesson.exists)
+    }
+
+    func testSyncedDeckOutline() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["DONKIE_TEST_DECK_PATH"], let rawTotals = env["DONKIE_TEST_DECK_TOTALS"] else {
+            throw XCTSkip("Requires a signed-in simulator and a known three-level branch.")
+        }
+        let names = path.components(separatedBy: "::")
+        let totals = rawTotals.components(separatedBy: ",").compactMap(Int.init)
+        guard names.count == 3, totals.count == 3 else {
+            XCTFail("Expected three deck names and totals.")
+            return
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["DONKIE_TIMING_RUN"] = UUID().uuidString
+        app.launch()
+
+        func arrow(_ open: Bool, _ level: Int) -> XCUIElement {
+            app.buttons[(open ? "Collapse " : "Expand ") + names[level]].firstMatch
+        }
+        func deck(_ name: String) -> XCUIElement {
+            app.buttons.containing(.staticText, identifier: name).firstMatch
+        }
+        func verifyStudy(_ level: Int) {
+            deck(names[level]).tap()
+            XCTAssertTrue(app.buttons["Show answer"].waitForExistence(timeout: 30))
+            XCTAssertTrue(app.navigationBars[names[0...level].joined(separator: "::")].exists)
+            let counts = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@", "New ", "Learning ", "Done ")).firstMatch
+            let ungrouped = counts.label.replacingOccurrences(of: Locale.current.groupingSeparator ?? ",", with: "")
+            let values = ungrouped.components(separatedBy: CharacterSet.decimalDigits.inverted).compactMap(Int.init)
+            XCTAssertEqual(values.count, 3)
+            XCTAssertEqual(values.reduce(0, +), totals[level])
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+        }
+
+        // Relaunch uses this simulator's disclosure preferences. Start collapsed in either case.
+        XCTAssertTrue(deck(names[0]).waitForExistence(timeout: 45))
+        if arrow(true, 0).exists { arrow(true, 0).tap() }
+        XCTAssertFalse(deck(names[1]).exists)
+        arrow(false, 0).tap()
+        XCTAssertTrue(deck(names[1]).waitForExistence(timeout: 5))
+        if arrow(true, 1).exists { arrow(true, 1).tap() }
+        XCTAssertFalse(deck(names[2]).exists)
+        arrow(false, 1).tap()
+        XCTAssertTrue(deck(names[2]).waitForExistence(timeout: 5))
+        verifyStudy(2)
+        verifyStudy(1)
+        verifyStudy(0)
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(deck(names[2]).waitForExistence(timeout: 15))
+        arrow(true, 0).tap()
+        XCTAssertFalse(deck(names[2]).exists)
+        let search = app.searchFields.firstMatch
+        if !search.isHittable { app.swipeDown() }
+        search.tap()
+        search.typeText(names[2])
+        XCTAssertTrue(deck(path).waitForExistence(timeout: 8))
+        deck(path).tap()
+        XCTAssertTrue(app.buttons["Show answer"].waitForExistence(timeout: 15))
+    }
+
     func testMacEditReachesPreviouslyCachedDeck() throws {
         guard ProcessInfo.processInfo.environment["DONKIE_TEST_LIVE_EDIT"]=="1" else {throw XCTSkip("Requires the isolated sync verification deck and a published edit.")}
         let app=XCUIApplication()
@@ -127,17 +208,18 @@ final class PracticeUITests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["Updated without a collection download"].waitForExistence(timeout:8))
     }
 
-    private func makeDeck() throws -> URL {
+    private func makeDeck(title: String? = nil) throws -> URL {
         let id = UUID().uuidString
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(id + ".ankipractice")
         var db: OpaquePointer?
         guard sqlite3_open(url.path, &db) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
         defer { sqlite3_close(db) }
+        let deckName = (title ?? id).replacingOccurrences(of: "'", with: "''")
         let sql = """
         PRAGMA application_id=1095782987;
         PRAGMA user_version=1;
         CREATE TABLE deck (name TEXT, id TEXT);
-        INSERT INTO deck VALUES ('\(id)', '\(id)');
+        INSERT INTO deck VALUES ('\(deckName)', '\(id)');
         CREATE TABLE cards (position INTEGER PRIMARY KEY, ordinal INTEGER, question TEXT, answer TEXT);
         CREATE TABLE media (name TEXT PRIMARY KEY, data BLOB);
         INSERT INTO cards VALUES (0,0,'Card 1','Answer 1'),(1,0,'Card 2','Answer 2'),(2,0,'Card 3','Answer 3');

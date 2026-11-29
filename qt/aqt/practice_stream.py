@@ -20,17 +20,99 @@ from aqt.practice_sync import exchange
 from aqt.qt import (
     QDialog,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
-    QListWidget,
     QPushButton,
+    QSettings,
     Qt,
+    QTreeWidget,
+    QTreeWidgetItem,
     QUrl,
     QVBoxLayout,
     QWebEnginePage,
     QWebEngineProfile,
     QWebEngineView,
 )
+
+
+class DeckTree(QTreeWidget):
+    """Display Anki paths as folders. The arrow expands, the title opens the deck."""
+
+    def __init__(self, library):
+        super().__init__()
+        self.setHeaderLabels(["Deck", "New", "Learning", "Done"])
+        self.header().setStretchLastSection(False)
+        self.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in range(1, 4):
+            self.header().setSectionResizeMode(
+                column, QHeaderView.ResizeMode.ResizeToContents
+            )
+        self.setExpandsOnDoubleClick(False)
+        self.settings = QSettings("donkie", "Practice")
+        self.setting = f"cloudDecks/{library}/expanded"
+        self.expanded_paths = set(self.settings.value(self.setting, [], type=list))
+        self.searching = False
+        self.itemExpanded.connect(lambda item: self.remember(item, True))
+        self.itemCollapsed.connect(lambda item: self.remember(item, False))
+
+    def remember(self, item, expanded):
+        if self.searching:
+            return
+        path = item.toolTip(0)
+        if expanded:
+            self.expanded_paths.add(path)
+        else:
+            self.expanded_paths.discard(path)
+        self.settings.setValue(self.setting, sorted(self.expanded_paths))
+
+    def populate(self, decks, query):
+        self.setUpdatesEnabled(False)
+        blocked = self.blockSignals(True)
+        try:
+            self.clear()
+            query = query.casefold()
+            self.searching = bool(query)
+            branches: dict[str, QTreeWidgetItem] = {}
+            for did, name, _, total, learning, done in decks:
+                if query:
+                    if query not in name.casefold():
+                        continue
+                    item = QTreeWidgetItem(self, [name])
+                else:
+                    parent = self.invisibleRootItem()
+                    components = name.split("::")
+                    for level, component in enumerate(components, start=1):
+                        path = "::".join(components[:level])
+                        if path not in branches:
+                            item = QTreeWidgetItem(parent, [component])
+                            item.setToolTip(0, path)
+                            branches[path] = item
+                        item = branches[path]
+                        parent = item
+                item.setData(0, Qt.ItemDataRole.UserRole, did)
+                for column, count in enumerate(
+                    (total - learning - done, learning, done), start=1
+                ):
+                    item.setText(column, str(count))
+                    item.setTextAlignment(
+                        column,
+                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                    )
+            for path in self.expanded_paths:
+                if path in branches:
+                    branches[path].setExpanded(True)
+        finally:
+            self.blockSignals(blocked)
+            self.setUpdatesEnabled(True)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and (
+            item := self.currentItem()
+        ):
+            self.itemClicked.emit(item, 0)
+        else:
+            super().keyPressEvent(event)
 
 
 class Reader(QDialog):
@@ -54,7 +136,7 @@ class Reader(QDialog):
         self.search = QLineEdit()
         self.search.setPlaceholderText("Find a deck")
         self.layout_.addWidget(self.search)
-        self.listing = QListWidget()
+        self.listing = DeckTree(self.config["library"])
         self.layout_.addWidget(self.listing)
         self.profile = QWebEngineProfile(self)
         self.web = QWebEngineView(self)
@@ -179,18 +261,15 @@ class Reader(QDialog):
         self.later(lambda: api(self.config, "/v2/index"), ready)
 
     def filter(self, text):
-        self.listing.clear()
-        for did, name, _, total, learning, done in getattr(self, "decks", []):
-            if text.casefold() in name.casefold():
-                self.listing.addItem(
-                    f"{name}   {total - learning - done} / {learning} / {done}"
-                )
-                item = self.listing.item(self.listing.count() - 1)
-                item.setData(Qt.ItemDataRole.UserRole, did)
+        self.listing.populate(getattr(self, "decks", []), text)
 
-    def select(self, item):
+    def select(self, item, column=0):
+        did = item.data(0, Qt.ItemDataRole.UserRole)
+        if did is None:
+            item.setExpanded(not item.isExpanded())
+            return
         self.serial += 1
-        self.did = item.data(Qt.ItemDataRole.UserRole)
+        self.did = did
         self.listing.hide()
         self.search.hide()
         self.web.show()
