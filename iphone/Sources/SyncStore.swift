@@ -25,6 +25,21 @@ struct SyncedCard: Equatable {
   let round: Int
 }
 
+/// Undo uses the existing per-card sync epoch to supersede an already uploaded grade.
+struct GradeUndo {
+  struct Change {
+    let card: Int64
+    let epoch: Int64
+    let roundBefore: Int64
+    let stageAfter: Int64
+    let roundAfter: Int64
+  }
+
+  let id = UUID()
+  let answer: Change
+  var newlySeen: Change?
+}
+
 final class SyncDatabase {
   let folder: URL
   var db: OpaquePointer?
@@ -166,15 +181,48 @@ final class SyncDatabase {
     }.first
   }
 
-  func seen(_ card: SyncedCard) throws {
-    try execute(
-      "INSERT INTO states VALUES(?,0,1,1,1) ON CONFLICT(card) DO UPDATE SET stage=1,dirty=1 WHERE stage=0",
-      [card.id])
+  @discardableResult
+  func seen(_ card: SyncedCard) throws -> GradeUndo.Change? {
+    try query(
+      """
+      INSERT INTO states VALUES(?,0,1,1,1) ON CONFLICT(card) DO UPDATE SET stage=1,dirty=1 WHERE stage=0
+      RETURNING epoch,round
+      """, [card.id]
+    ) { row in
+      let round = sqlite3_column_int64(row, 1)
+      return GradeUndo.Change(card: card.id, epoch: sqlite3_column_int64(row, 0),
+                              roundBefore: round, stageAfter: 1, roundAfter: round)
+    }.first
   }
-  func grade(_ card: SyncedCard, right: Bool) throws {
-    try execute(
-      "UPDATE states SET stage=?,round=?,dirty=1 WHERE card=? AND stage<2 AND round=?",
-      [right ? 2 : 1, Int64(card.round + (right ? 0 : 1)), card.id, Int64(card.round)])
+  func grade(_ card: SyncedCard, right: Bool) throws -> GradeUndo? {
+    let round = Int64(card.round)
+    let stage: Int64 = right ? 2 : 1
+    let nextRound = right ? round : round + 1
+    return try query(
+      "UPDATE states SET stage=?,round=?,dirty=1 WHERE card=? AND stage=1 AND round=? RETURNING epoch",
+      [stage, nextRound, card.id, round]
+    ) { row in
+      GradeUndo(answer: .init(card: card.id, epoch: sqlite3_column_int64(row, 0),
+                             roundBefore: round, stageAfter: stage, roundAfter: nextRound))
+    }.first
+  }
+  func undo(_ grade: GradeUndo) throws -> Bool {
+    func restore(_ change: GradeUndo.Change, to stage: Int64) throws -> Bool {
+      try execute(
+        """
+        UPDATE states SET epoch=epoch+1,stage=?,round=?,dirty=1
+        WHERE card=? AND epoch=? AND stage=? AND round=?
+        """, [stage, change.roundBefore, change.card, change.epoch, change.stageAfter, change.roundAfter])
+      return sqlite3_changes(db) == 1
+    }
+    var restored = false
+    try transaction {
+      restored = try restore(grade.answer, to: 1)
+      if restored, let reveal = grade.newlySeen {
+        _ = try restore(reveal, to: 0)
+      }
+    }
+    return restored
   }
   func restart(_ deck: Int64) throws {
     try execute(

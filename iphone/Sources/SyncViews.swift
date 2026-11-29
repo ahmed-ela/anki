@@ -6,6 +6,8 @@ struct SyncedSessionView: View {
   @State private var catalogVersion = -1
   @State private var deck: Deck?
   @State private var card: SyncedCard?
+  @State private var lastGrade: GradeUndo?
+  @State private var advancingAfterGrade = false
   @State private var totals = PracticeCounts(new: 0, learning: 0, done: 0)
   @State private var showingAnswer = false
   @State private var html = ""
@@ -36,10 +38,12 @@ struct SyncedSessionView: View {
       showingAnswer = false
       if let next, let deck {
         (ordinal, html) = try deck.card(at: next.position, answer: false)
-        try store.seen(next)
+        let reveal = try store.seen(next)
+        if advancingAfterGrade { lastGrade?.newlySeen = reveal }
         sync.schedule()
       }
     }
+    advancingAfterGrade = false
     card = next
     totals = try store.counts(scope)
   }
@@ -61,11 +65,32 @@ struct SyncedSessionView: View {
     do { try fn() } catch { self.error = error.localizedDescription }
   }
   private func grade(_ right: Bool) {
-    guard let card, let store = sync.database else { return }
+    guard showingAnswer, let card, let store = sync.database else { return }
     act {
-      try store.grade(card, right: right)
+      lastGrade = try store.grade(card, right: right)
+      advancingAfterGrade = lastGrade != nil
+      showingAnswer = false
       try load()
       sync.schedule()
+    }
+  }
+  private func undo() {
+    guard let grade = lastGrade, let store = sync.database, sync.credentials?.library == entry.exportID else { return }
+    act {
+      let restored = try store.undo(grade)
+      lastGrade = nil
+      advancingAfterGrade = false
+      requestID = UUID()
+      try load(reopen: true)
+      if restored {
+        sync.schedule()
+        if let card, card.id == grade.answer.card, let deck {
+          (ordinal, html) = try deck.card(at: card.position, answer: true)
+          showingAnswer = true
+        }
+      } else {
+        throw PracticeError("This answer changed on another device.")
+      }
     }
   }
   var body: some View {
@@ -111,6 +136,8 @@ struct SyncedSessionView: View {
             act {
               if let scope = entry.scope {
                 try sync.database?.restart(scope)
+                lastGrade = nil
+                advancingAfterGrade = false
                 try load()
                 sync.schedule()
               }
@@ -122,6 +149,7 @@ struct SyncedSessionView: View {
     }
     .padding(.vertical, 8).controlSize(.large).buttonStyle(.borderedProminent)
     .navigationTitle(entry.title).navigationBarTitleDisplayMode(.inline)
+    .reviewUndo(lastGrade?.id, perform: undo)
     .onAppear { startLoading() }
     .onChange(of: sync.change) { _, _ in act { try load() } }
     .onDisappear {

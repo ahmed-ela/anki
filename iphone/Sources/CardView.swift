@@ -51,11 +51,21 @@ private final class MediaHandler: NSObject, WKURLSchemeHandler, WKNavigationDele
     }
 }
 
+// Tapping card content can move first responder into WebKit's view hierarchy.
+final class PracticeWebView: WKWebView {
+    var onReviewShake: (() -> Void)?
+    override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
+        if motion == .motionShake, let onReviewShake { onReviewShake() }
+        else { super.motionEnded(motion, with: event) }
+    }
+}
+
 struct CardView: UIViewRepresentable {
     let deck: Deck
     let html: String
     let ordinal: Int
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.onReviewShake) private var onReviewShake
 
     final class Coordinator {
         var previous: String?
@@ -63,20 +73,21 @@ struct CardView: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> PracticeWebView {
         let config = WKWebViewConfiguration()
         let handler = MediaHandler(deck: deck)
         config.setURLSchemeHandler(handler, forURLScheme: "ankipractice")
         config.websiteDataStore = .nonPersistent()
         config.allowsInlineMediaPlayback = true
-        let view = WKWebView(frame: .zero, configuration: config)
+        let view = PracticeWebView(frame: .zero, configuration: config)
         view.navigationDelegate = handler
         view.isOpaque = false
         view.backgroundColor = .clear
         return view
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {
+    func updateUIView(_ view: PracticeWebView, context: Context) {
+        view.onReviewShake = onReviewShake
         let dark = scheme == .dark
         let math = html.contains(#"\("#) || html.contains(#"\["#)
         let scripts = math ? """

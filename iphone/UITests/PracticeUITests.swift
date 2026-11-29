@@ -48,6 +48,91 @@ final class PracticeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Card 1 of 3"].exists)
     }
 
+    func testUndoPracticeAnswers() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.open(try makeDeck())
+        let undo = app.buttons["Undo last answer"]
+        let show = app.buttons["Show answer"]
+        XCTAssertTrue(show.waitForExistence(timeout: 10))
+        XCTAssertFalse(undo.isEnabled)
+
+        func grade(_ result: String) {
+            show.tap()
+            app.buttons[result].tap()
+        }
+        func checkRestored(_ card: Int, new: Int, done: Int) {
+            XCTAssertTrue(app.webViews.staticTexts["Answer \(card)"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Wrong"].exists)
+            XCTAssertFalse(undo.isEnabled)
+            let counts = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@", "New \(new)", "Learning 1", "Done \(done)")).firstMatch
+            XCTAssertTrue(counts.exists)
+        }
+
+        grade("Wrong")
+        XCTAssertTrue(app.webViews.staticTexts["Card 2"].waitForExistence(timeout: 5))
+        if ProcessInfo.processInfo.environment["DONKIE_TEST_SHAKE"] == "1" {
+            app.webViews.staticTexts["Card 2"].tap()
+            // The host sends a simulator device shake while this test waits.
+            XCTContext.runActivity(named: "Waiting for simulator shake") { _ in
+                let confirm = app.alerts.buttons["Undo"]
+                XCTAssertTrue(confirm.waitForExistence(timeout: 45), app.debugDescription)
+                if confirm.exists { confirm.tap() }
+            }
+        } else {
+            undo.tap()
+        }
+        checkRestored(1, new: 2, done: 0)
+        app.buttons["Right"].tap()
+        grade("Right")
+        grade("Wrong")
+        XCTAssertTrue(app.staticTexts["Pass 2"].waitForExistence(timeout: 5))
+        undo.tap()
+        checkRestored(3, new: 0, done: 2)
+        XCTAssertTrue(app.staticTexts["Pass 1"].exists)
+        app.buttons["Right"].tap()
+        XCTAssertTrue(app.staticTexts["Deck complete"].waitForExistence(timeout: 5))
+        undo.tap()
+        checkRestored(3, new: 0, done: 2)
+    }
+
+    func testUndoSyncedAnswer() throws {
+        continueAfterFailure = false
+        guard ProcessInfo.processInfo.environment["DONKIE_TEST_SYNC_UNDO"] == "1" else {
+            throw XCTSkip("Requires the isolated three-card sync fixture.")
+        }
+        let app = XCUIApplication()
+        app.launch()
+        let entry = app.buttons.containing(.staticText, identifier: "Sync verification").firstMatch
+        let search = app.searchFields.firstMatch
+        if !search.isHittable { app.swipeDown() }
+        search.tap()
+        search.typeText("Sync verification")
+        XCTAssertTrue(entry.waitForExistence(timeout: 20), app.debugDescription)
+        entry.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Sync card 1"].waitForExistence(timeout: 15))
+        app.buttons["Show answer"].tap()
+        app.buttons["Right"].tap()
+        XCTAssertTrue(app.buttons["Show answer"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'New 1' AND label CONTAINS 'Learning 1' AND label CONTAINS 'Done 1'")).firstMatch.exists)
+        if let value = ProcessInfo.processInfo.environment["DONKIE_TEST_UPLOAD_RECEIPT"],
+           let receipt = UUID(uuidString: value) {
+            let path = FileManager.default.temporaryDirectory.appendingPathComponent(receipt.uuidString)
+            XCTContext.runActivity(named: "Waiting for fixture grade upload") { _ in
+                let uploaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    FileManager.default.fileExists(atPath: path.path)
+                }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [uploaded], timeout: 30), .completed)
+            }
+        }
+        app.buttons["Undo last answer"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Sync answer 1"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'New 2' AND label CONTAINS 'Learning 1' AND label CONTAINS 'Done 0'")).firstMatch.exists)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let sync = app.buttons["Sync now"]
+        if sync.exists && sync.isEnabled { sync.tap() }
+    }
+
     func testLivePairedLibraryResumesDesktopPass() throws {
         guard ProcessInfo.processInfo.environment["DONKIE_TEST_EXISTING_FIXTURE"] == "1" else { throw XCTSkip("Requires an isolated signed-in fixture library.") }
         let app = XCUIApplication()
