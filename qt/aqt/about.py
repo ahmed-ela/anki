@@ -2,11 +2,13 @@
 # License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
 
 import platform
+import plistlib
 from collections.abc import Callable
+from pathlib import Path
 
 import aqt.forms
 from anki.lang import without_unicode_isolation
-from anki.utils import version_with_build
+from anki.utils import is_mac, version_with_build
 from aqt.errors import addon_debug_info
 from aqt.qt import *
 from aqt.utils import disable_help_button, supportText, tooltip, tr
@@ -66,6 +68,15 @@ def show(mw: aqt.AnkiQt) -> QDialog:
     # WebView contents
     ######################################################################
     abouttext = "<center><img src='/_anki/imgs/anki-logo-thin.png'></center>"
+    if is_mac:
+        info_path = Path(QApplication.applicationDirPath()).parent / "Info.plist"
+        if info_path.is_file():
+            info = plistlib.loads(info_path.read_bytes())
+            if info.get("CFBundleIdentifier") == "com.ahmedelamin.ankipractice":
+                abouttext += (
+                    f"<p><strong>donkie {info['CFBundleShortVersionString']} "
+                    f"(build {info['CFBundleVersion']})</strong></p>"
+                )
     lede = tr.about_anki_is_a_friendly_intelligent_spaced().replace("Anki", "Anki®")
     abouttext += f"<p>{lede}"
     abouttext += f"<p>{tr.about_anki_is_licensed_under_the_agpl3()}"

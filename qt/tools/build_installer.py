@@ -56,6 +56,16 @@ def normalize_wheel_path(path: str | Path) -> str:
     return Path(path).absolute().as_posix()
 
 
+def mac_release_info() -> dict[str, str]:
+    config = (installer_dir / "donkie.xcconfig").read_text(encoding="utf-8")
+    settings = dict(line.split(" = ", 1) for line in config.splitlines() if line)
+    return {
+        "CFBundleIdentifier": "com.ahmedelamin.ankipractice",
+        "CFBundleShortVersionString": settings["MARKETING_VERSION"],
+        "CFBundleVersion": settings["CURRENT_PROJECT_VERSION"],
+    }
+
+
 def chromium_paks_to_keep() -> set[str]:
     from anki.lang import lang_to_disk_lang, langs
 
@@ -334,10 +344,9 @@ def build(args: argparse.Namespace) -> None:
         env=get_briefcase_environ(),
     )
     if sys.platform == "darwin":
-        # Keep the bundle identifier used by the original practice build.
         info_path = get_briefcase_sources_path(out_dir).parent / "Info.plist"
         info = plistlib.loads(info_path.read_bytes())
-        info["CFBundleIdentifier"] = "com.ahmedelamin.ankipractice"
+        info.update(mac_release_info())
         info_path.write_bytes(plistlib.dumps(info))
 
     prune_webengine_locales(out_dir)
@@ -386,8 +395,13 @@ def package(args: argparse.Namespace) -> None:
         env=get_briefcase_environ(),
     )
     package_path = next((out_dir / "dist").iterdir())
+    if sys.platform == "darwin":
+        version = mac_release_info()["CFBundleShortVersionString"]
+        name = "donkie"
+    else:
+        name = "anki"
     package_path.rename(
-        package_path.with_stem(f"anki-{version}{get_platform_suffix()}")
+        package_path.with_stem(f"{name}-{version}{get_platform_suffix()}")
     )
 
 

@@ -15,3 +15,7 @@ You can also use **Export for iPhone** to transfer an offline snapshot through F
 Open `AnkiPractice.xcodeproj` in Xcode and run the **AnkiPractice** scheme on an iPhone running iOS 17 or later, or on an iPhone simulator. For a device build, select your development team in Signing & Capabilities. Use **Product → Test** to verify opening a deck, restarting the app during practice, passing through misses, and starting a new session. The Xcode project is checked in. Regenerate it with `xcodegen generate` if you change `project.yml`.
 
 The desktop application uses the upstream Anki build command, `just run`, from the root of the repository.
+
+## Release versions
+
+The iPhone and Mac apps share `qt/installer/donkie.xcconfig`. Set `MARKETING_VERSION` to `major.minor.patch`. Increment the patch for a fix, the minor for compatible new features, and the major for breaking changes. Increment `CURRENT_PROJECT_VERSION` for every distributed build, including a rebuild of the same release. Both apps use these values directly. The upstream Anki version is tracked separately.
