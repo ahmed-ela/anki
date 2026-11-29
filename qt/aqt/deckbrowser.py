@@ -40,7 +40,6 @@ class RenderData:
 
     tree: DeckTreeNode
     current_deck_id: DeckId
-    studied_today: str
     sched_upgrade_required: bool
 
 
@@ -162,7 +161,6 @@ class DeckBrowser:
                 return RenderData(
                     tree=col.sched.deck_due_tree(),
                     current_deck_id=col.decks.get_current_id(),
-                    studied_today=col.studied_today(),
                     sched_upgrade_required=not col.v3_scheduler(),
                 )
 
@@ -182,7 +180,7 @@ class DeckBrowser:
         data = self._render_data
         content = DeckBrowserContent(
             tree=self._renderDeckTree(data.tree),
-            stats=self._renderStats(),
+            stats="",
         )
         gui_hooks.deck_browser_will_render_content(self, content)
         self.web.stdHtml(
@@ -204,23 +202,11 @@ class DeckBrowser:
     def _scrollToOffset(self, offset: int) -> None:
         self.web.eval("window.scrollTo(0, %d, 'instant');" % offset)
 
-    def _renderStats(self) -> str:
-        return '<div id="studiedToday"><span>{}</span></div>'.format(
-            self._render_data.studied_today
-        )
-
     def _renderDeckTree(self, top: DeckTreeNode) -> str:
         buf = """
 <tr><th colspan=5 align=start>{}</th>
-<th class=count>{}</th>
-<th class=count>{}</th>
-<th class=count>{}</th>
-<th class=optscol></th></tr>""".format(
-            tr.decks_deck(),
-            tr.actions_new(),
-            tr.decks_learn_header(),
-            tr.decks_review_header(),
-        )
+<th class=count>Total cards</th>
+<th class=optscol></th></tr>""".format(tr.decks_deck())
         buf += self._topLevelDragRow()
 
         ctx = RenderDeckNodeContext(current_deck_id=self._render_data.current_deck_id)
@@ -275,20 +261,7 @@ class DeckBrowser:
             html.escape(node.name),
         )
 
-        # due counts
-        def nonzeroColour(cnt: int, klass: str) -> str:
-            if not cnt:
-                klass = "zero-count"
-            return f'<span class="{klass}">{cnt}</span>'
-
-        review = nonzeroColour(node.review_count, "review-count")
-        learn = nonzeroColour(node.learn_count, "learn-count")
-
-        buf += ("<td align=end>%s</td>" * 3) % (
-            nonzeroColour(node.new_count, "new-count"),
-            learn,
-            review,
-        )
+        buf += f"<td align=end>{node.total_including_children}</td>"
         # options
         buf += (
             "<td align=center class=opts><a onclick='return pycmd(\"opts:%d\");'>"

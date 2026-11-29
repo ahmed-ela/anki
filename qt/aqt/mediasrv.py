@@ -38,7 +38,7 @@ from anki.collection import (
     SearchNode,
 )
 from anki.decks import UpdateDeckConfigs, UpdateDeckConfigsMode
-from anki.scheduler.v3 import SchedulingStatesWithContext, SetSchedulingStatesRequest
+from anki.scheduler.v3 import SchedulingStatesWithContext
 from anki.utils import dev_mode, from_json_bytes, to_json_bytes
 from aqt.changenotetype import ChangeNotetypeDialog
 from aqt.deckoptions import DeckOptionsDialog
@@ -713,16 +713,11 @@ def update_deck_configs() -> bytes:
 
 
 def get_scheduling_states_with_context() -> bytes:
-    return SchedulingStatesWithContext(
-        states=aqt.mw.reviewer.get_scheduling_states(),
-        context=aqt.mw.reviewer.get_scheduling_context(),
-    ).SerializeToString()
+    # Whole-deck practice does not ask templates to modify a scheduling interval.
+    return SchedulingStatesWithContext().SerializeToString()
 
 
 def set_scheduling_states() -> bytes:
-    states = SetSchedulingStatesRequest()
-    states.ParseFromString(request.data)
-    aqt.mw.reviewer.set_scheduling_states(states)
     return b""
 
 

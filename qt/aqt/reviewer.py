@@ -4,29 +4,20 @@
 from __future__ import annotations
 
 import json
-import random
 import re
-from collections.abc import Callable, Generator, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
 from enum import Enum, auto
-from functools import partial
-from typing import Any, Literal, Match, Union, cast
+from pathlib import Path
+from typing import Any, Literal, Match
 
 import aqt
 import aqt.browser
 import aqt.operations
 from anki.cards import Card, CardId
 from anki.collection import Config, OpChanges, OpChangesWithCount
+from anki.errors import NotFoundError
 from anki.lang import with_collapsed_whitespace
 from anki.scheduler.base import ScheduleCardsAsNew
-from anki.scheduler.v3 import (
-    CardAnswer,
-    QueuedCards,
-    SchedulingContext,
-    SchedulingStates,
-    SetSchedulingStatesRequest,
-)
-from anki.scheduler.v3 import Scheduler as V3Scheduler
 from anki.tags import MARKED_TAG
 from anki.types import assert_exhaustive
 from anki.utils import is_mac
@@ -36,7 +27,6 @@ from aqt.deckoptions import confirm_deck_then_display_options
 from aqt.operations.card import set_card_flag
 from aqt.operations.note import remove_notes
 from aqt.operations.scheduling import (
-    answer_card,
     bury_cards,
     bury_notes,
     forget_cards,
@@ -45,6 +35,7 @@ from aqt.operations.scheduling import (
     suspend_note,
 )
 from aqt.operations.tag import add_tags_to_notes, remove_tags_from_notes
+from aqt.practice import PracticeSession, practice_cards
 from aqt.profiles import VideoDriver
 from aqt.qt import *
 from aqt.sound import av_player, play_clicked_audio, record_audio
@@ -54,7 +45,6 @@ from aqt.utils import (
     askUserDialog,
     downArrow,
     qtMenuShortcutWorkaround,
-    show_warning,
     tooltip,
     tr,
 )
@@ -79,58 +69,6 @@ def replay_audio(card: Card, question_side: bool) -> None:
         if card.replay_question_audio_on_answer_side():
             tags = card.question_av_tags() + tags
         av_player.play_tags(tags)
-
-
-@dataclass
-class V3CardInfo:
-    """Stores the top of the card queue for the v3 scheduler.
-
-    This includes current and potential next states of the displayed card,
-    which may be mutated by a user's custom scheduling.
-    """
-
-    queued_cards: QueuedCards
-    states: SchedulingStates
-    context: SchedulingContext
-
-    @staticmethod
-    def from_queue(queued_cards: QueuedCards) -> V3CardInfo:
-        top_card = queued_cards.cards[0]
-        states = top_card.states
-        states.current.custom_data = top_card.card.custom_data
-        return V3CardInfo(
-            queued_cards=queued_cards, states=states, context=top_card.context
-        )
-
-    def top_card(self) -> QueuedCards.QueuedCard:
-        return self.queued_cards.cards[0]
-
-    def counts(self) -> tuple[int, list[int]]:
-        "Returns (idx, counts)."
-        counts = [
-            self.queued_cards.new_count,
-            self.queued_cards.learning_count,
-            self.queued_cards.review_count,
-        ]
-        card = self.top_card()
-        if card.queue == QueuedCards.NEW:
-            idx = 0
-        elif card.queue == QueuedCards.LEARNING:
-            idx = 1
-        else:
-            idx = 2
-        return idx, counts
-
-    @staticmethod
-    def rating_from_ease(ease: int) -> CardAnswer.Rating.V:
-        if ease == 1:
-            return CardAnswer.AGAIN
-        elif ease == 2:
-            return CardAnswer.HARD
-        elif ease == 3:
-            return CardAnswer.GOOD
-        else:
-            return CardAnswer.EASY
 
 
 class AnswerAction(Enum):
@@ -158,13 +96,11 @@ class Reviewer:
         self.typeCorrect: str | None = None  # web init happens before this is set
         self.state: Literal["question", "answer", "transition"] | None = None
         self._refresh_needed: RefreshNeeded | None = None
-        self._v3: V3CardInfo | None = None
-        self._state_mutation_key = str(random.randint(0, 2**64 - 1))
+        self.session: PracticeSession | None = None
+        self.pass_number = 1
         self.bottom = BottomBar(mw, mw.bottomWeb)
         self._card_info = ReviewerCardInfo(self.mw)
         self._previous_card_info = PreviousReviewerCardInfo(self.mw)
-        self._states_mutated = True
-        self._state_mutation_js = None
         self._reps: int | None = None
         self._show_question_timer: QTimer | None = None
         self._show_answer_timer: QTimer | None = None
@@ -172,14 +108,18 @@ class Reviewer:
         gui_hooks.av_player_did_end_playing.append(self._on_av_player_did_end_playing)
 
     def show(self) -> None:
-        if self.mw.col.sched_ver() == 1 or not self.mw.col.v3_scheduler():
-            self.mw.moveToState("deckBrowser")
-            show_warning(tr.scheduling_update_required().replace("V2", "v3"))
-            return
+        if self.session:
+            self.session.close()
+        col = self.mw.col
+        deck = col.decks.get_current_id()
+        self.session = PracticeSession(
+            Path(col.path).with_suffix(".practice.sqlite"),
+            deck,
+            practice_cards(col, deck),
+        )
         self.mw.setStateShortcuts(self._shortcutKeys())  # type: ignore
         self.web.set_bridge_command(self._linkHandler, self)
         self.bottom.web.set_bridge_command(self._linkHandler, ReviewerBottomBar(self))
-        self._state_mutation_js = self.mw.col.get_config("cardStateCustomizer")
         self._reps = None
         self._refresh_needed = RefreshNeeded.QUEUES
         self.refresh_if_needed()
@@ -197,6 +137,9 @@ class Reviewer:
 
     def cleanup(self) -> None:
         gui_hooks.reviewer_will_end()
+        if self.session:
+            self.session.close()
+            self.session = None
         self.card = None
         self.auto_advance_enabled = False
 
@@ -222,7 +165,8 @@ class Reviewer:
         self, changes: OpChanges, handler: object | None, focused: bool
     ) -> bool:
         if handler is not self:
-            if changes.study_queues:
+            if changes.study_queues and self.session:
+                self.session.prune(practice_cards(self.mw.col, self.session.deck_id))
                 self._refresh_needed = RefreshNeeded.QUEUES
             elif changes.note_text:
                 self._refresh_needed = RefreshNeeded.NOTE_TEXT
@@ -247,8 +191,7 @@ class Reviewer:
     def nextCard(self) -> None:
         self.previous_card = self.card
         self.card = None
-        self._v3 = None
-        self._get_next_v3_card()
+        self._get_practice_card()
 
         self._previous_card_info.set_card(self.previous_card)
         self._card_info.set_card(self.card)
@@ -262,39 +205,17 @@ class Reviewer:
 
         self._showQuestion()
 
-    def _get_next_v3_card(self) -> None:
-        assert isinstance(self.mw.col.sched, V3Scheduler)
-        output = self.mw.col.sched.get_queued_cards()
-        if not output.cards:
+    def _get_practice_card(self) -> None:
+        assert self.session is not None
+        while entry := self.session.current():
+            card_id, self.pass_number = entry
+            try:
+                self.card = self.mw.col.get_card(card_id)
+            except NotFoundError:
+                self.session.answer(card_id, self.pass_number, right=True)
+                continue
+            self.card.start_timer()
             return
-        self._v3 = V3CardInfo.from_queue(output)
-        self.card = Card(self.mw.col, backend_card=self._v3.top_card().card)
-        self.card.start_timer()
-
-    def get_scheduling_states(self) -> SchedulingStates:
-        return self._v3.states
-
-    def get_scheduling_context(self) -> SchedulingContext:
-        return self._v3.context
-
-    def set_scheduling_states(self, request: SetSchedulingStatesRequest) -> None:
-        if request.key != self._state_mutation_key:
-            return
-
-        self._v3.states = request.states
-
-    def _run_state_mutation_hook(self) -> None:
-        def on_eval(result: Any) -> None:
-            if result is None:
-                # eval failed, usually a syntax error
-                self._states_mutated = True
-
-        if js := self._state_mutation_js:
-            self._states_mutated = False
-            self.web.evalWithCallback(
-                RUN_STATE_MUTATION.format(key=self._state_mutation_key, js=js),
-                on_eval,
-            )
 
     # Audio
     ##########################################################################
@@ -388,7 +309,6 @@ class Reviewer:
         # render & update bottom
         q = self._mungeQA(q)
         q = gui_hooks.card_will_show(q, c, "reviewQuestion")
-        self._run_state_mutation_hook()
 
         bodyclass = theme_manager.body_classes_for_card_ord(c.ord)
         a = self.mw.col.media.escape_media_filenames(c.answer())
@@ -516,10 +436,8 @@ class Reviewer:
             answer_action = AnswerAction.BURY_CARD
         if answer_action == AnswerAction.ANSWER_AGAIN:
             self._answerCard(1)
-        elif answer_action == AnswerAction.ANSWER_HARD:
+        elif answer_action in (AnswerAction.ANSWER_HARD, AnswerAction.ANSWER_GOOD):
             self._answerCard(2)
-        elif answer_action == AnswerAction.ANSWER_GOOD:
-            self._answerCard(3)
         elif answer_action == AnswerAction.SHOW_REMINDER:
             tooltip(tr.studying_answer_time_elapsed())
         else:
@@ -529,44 +447,15 @@ class Reviewer:
     ############################################################
 
     def _answerCard(self, ease: Literal[1, 2, 3, 4]) -> None:
-        "Reschedule card and show next."
-        if self.mw.state != "review":
-            # showing resetRequired screen; ignore key
+        if self.mw.state != "review" or self.state != "answer" or ease not in (1, 2):
             return
-        if self.state != "answer":
-            return
-        proceed, ease = gui_hooks.reviewer_will_answer_card(
-            (True, ease), self, self.card
-        )
-        if not proceed:
-            return
-
-        sched = cast(V3Scheduler, self.mw.col.sched)
-        answer = sched.build_answer(
-            card=self.card,
-            states=self._v3.states,
-            rating=self._v3.rating_from_ease(ease),
-        )
-
-        def after_answer(changes: OpChanges) -> None:
-            if gui_hooks.reviewer_did_answer_card.count() > 0:
-                self.card.load()
-            # v3 scheduler doesn't report this
-            suspended = self.card is not None and self.card.queue < 0
-            self._after_answering(ease)
-            if sched.state_is_leech(answer.new_state):
-                self.onLeech(suspended)
-
+        assert self.session and self.card
+        self.session.answer(self.card.id, self.pass_number, right=ease == 2)
         self.state = "transition"
-        answer_card(parent=self.mw, answer=answer).success(
-            after_answer
-        ).run_in_background(initiator=self)
-
-    def _after_answering(self, ease: Literal[1, 2, 3, 4]) -> None:
-        gui_hooks.reviewer_did_answer_card(self, self.card, ease)
         self._answeredIds.append(self.card.id)
-        if not self.check_timebox():
-            self.nextCard()
+        if not self.session.current():
+            tooltip("Deck complete")
+        self.nextCard()
 
     # Handlers
     ############################################################
@@ -594,17 +483,6 @@ class Reviewer:
     def _shortcutKeys(
         self,
     ) -> Sequence[tuple[str, Callable] | tuple[Qt.Key, Callable]]:
-        def generate_default_answer_keys() -> Generator[
-            tuple[str, partial], None, None
-        ]:
-            for ease in aqt.mw.pm.default_answer_keys:
-                key = aqt.mw.pm.get_answer_key(ease)
-                if not key:
-                    continue
-                ease = cast(Literal[1, 2, 3, 4], ease)
-                answer_card_according_to_pressed_key = partial(self._answerCard, ease)
-                yield (key, answer_card_according_to_pressed_key)
-
         return [
             ("e", self.mw.onEditCurrent),
             (" ", self.onEnterKey),
@@ -631,7 +509,8 @@ class Reviewer:
             ("o", self.onOptions),
             ("i", self.on_card_info),
             ("Ctrl+Alt+i", self.on_previous_card_info),
-            *generate_default_answer_keys(),
+            ("1", lambda: self._answerCard(1)),
+            ("2", lambda: self._answerCard(2)),
             ("u", self.mw.undo),
             ("5", self.on_pause_audio),
             ("6", self.on_seek_backward),
@@ -687,8 +566,6 @@ class Reviewer:
         elif url == "repaintNeeded":
             # Ensure stale frames showing previous or corrupt content are not displayed (#3668)
             self.web.update()
-        elif url == "statesMutated":
-            self._states_mutated = True
         else:
             print("unrecognized anki link:", url)
 
@@ -857,9 +734,6 @@ timerStopped = false;
         self.bottom.web.eval("showQuestion(%s,%d);" % (json.dumps(middle), maxTime))
 
     def _showEaseButtons(self) -> None:
-        if not self._states_mutated:
-            self.mw.progress.single_shot(50, self._showEaseButtons)
-            return
         middle = self._answerButtons()
         conf = self.mw.col.decks.config_dict_for_deck_id(self.card.current_deck_id())
         self.bottom.web.eval(
@@ -867,88 +741,16 @@ timerStopped = false;
         )
 
     def _remaining(self) -> str:
-        if not self.mw.col.conf["dueCounts"]:
-            return ""
+        return f"Pass {self.pass_number}"
 
-        counts: list[int | str]
-        idx, counts_ = self._v3.counts()
-        counts = cast(list[Union[int, str]], counts_)
-        counts[idx] = f"<u>{counts[idx]}</u>"
-
-        return f"""
-<span class=new-count>{counts[0]}</span> +
-<span class=learn-count>{counts[1]}</span> +
-<span class=review-count>{counts[2]}</span>
-"""
-
-    def _defaultEase(self) -> Literal[2, 3]:
-        return 3
-
-    def _answerButtonList(self) -> tuple[tuple[int, str], ...]:
-        button_count = self.mw.col.sched.answerButtons(self.card)
-        if button_count == 2:
-            buttons_tuple: tuple[tuple[int, str], ...] = (
-                (1, tr.studying_again()),
-                (2, tr.studying_good()),
-            )
-        elif button_count == 3:
-            buttons_tuple = (
-                (1, tr.studying_again()),
-                (2, tr.studying_good()),
-                (3, tr.studying_easy()),
-            )
-        else:
-            buttons_tuple = (
-                (1, tr.studying_again()),
-                (2, tr.studying_hard()),
-                (3, tr.studying_good()),
-                (4, tr.studying_easy()),
-            )
-        buttons_tuple = gui_hooks.reviewer_will_init_answer_buttons(
-            buttons_tuple, self, self.card
-        )
-        return buttons_tuple
+    def _defaultEase(self) -> Literal[2]:
+        return 2
 
     def _answerButtons(self) -> str:
-        default = self._defaultEase()
-
-        assert isinstance(self.mw.col.sched, V3Scheduler)
-        labels = self.mw.col.sched.describe_next_states(self._v3.states)
-
-        def but(i: int, label: str) -> str:
-            if i == default:
-                extra = """id="defease" """
-            else:
-                extra = ""
-            due = self._buttonTime(i, v3_labels=labels)
-            key = (
-                tr.actions_shortcut_key(val=aqt.mw.pm.get_answer_key(i))
-                if aqt.mw.pm.get_answer_key(i)
-                else ""
-            )
-            return """
-<td align=center><button %s title="%s" data-ease="%s" onclick='pycmd("ease%d");'>\
-%s%s</button></td>""" % (
-                extra,
-                key,
-                i,
-                i,
-                label,
-                due,
-            )
-
-        buf = "<center><table cellpadding=0 cellspacing=0><tr>"
-        for ease, label in self._answerButtonList():
-            buf += but(ease, label)
-        buf += "</tr></table>"
-        return buf
-
-    def _buttonTime(self, i: int, v3_labels: Sequence[str]) -> str:
-        if self.mw.col.conf["estTimes"]:
-            txt = v3_labels[i - 1]
-            return f"""<span class="nobold">{txt}</span>"""
-        else:
-            return ""
+        return """<center><table><tr>
+<td><button data-ease="1" title="1" onclick='pycmd("ease1")'>Wrong</button></td>
+<td><button data-ease="2" id="defease" title="2" onclick='pycmd("ease2")'>Right</button></td>
+</tr></table></center>"""
 
     # Leeches
     ##########################################################################
@@ -1232,13 +1034,3 @@ timerStopped = false;
     onDelete = delete_current_note
     onMark = toggle_mark_on_current_note
     setFlag = set_flag_on_current_card
-
-
-# if the last element is a comment, then the RUN_STATE_MUTATION code
-# breaks due to the comment wrongly commenting out python code.
-# To prevent this we put the js code on a separate line
-RUN_STATE_MUTATION = """
-anki.mutateNextCardStates('{key}', async (states, customData, ctx) => {{
-    {js}
-    }}).finally(() => bridgeCommand('statesMutated'));
-"""

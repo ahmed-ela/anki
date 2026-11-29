@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import aqt
@@ -20,9 +21,11 @@ from aqt.operations.scheduling import (
     rebuild_filtered_deck,
     unbury_deck,
 )
+from aqt.practice import practice_cards
+from aqt.practice_export import export_practice_deck
 from aqt.sound import av_player
 from aqt.toolbar import BottomBar
-from aqt.utils import askUserDialog, openLink, shortcut, tooltip, tr
+from aqt.utils import askUserDialog, getSaveFile, openLink, shortcut, tooltip, tr
 
 
 class OverviewBottomBar:
@@ -64,7 +67,10 @@ class Overview:
         self.refresh()
 
     def refresh(self) -> None:
-        def success(_counts: tuple) -> None:
+        def success(card_count: int) -> None:
+            if self.mw.state != "overview":
+                return
+            self.card_count = card_count
             self._refresh_needed = False
             self._renderPage()
             self._renderBottom()
@@ -72,7 +78,9 @@ class Overview:
             gui_hooks.overview_did_refresh(self)
 
         QueryOp(
-            parent=self.mw, op=lambda col: col.sched.counts(), success=success
+            parent=self.mw,
+            op=lambda col: len(practice_cards(col, col.decks.get_current_id())),
+            success=success,
         ).run_in_background()
 
     def refresh_if_needed(self) -> None:
@@ -95,10 +103,9 @@ class Overview:
 
     def _linkHandler(self, url: str) -> bool:
         if url == "study":
-            self.mw.col.startTimebox()
             self.mw.moveToState("review")
-            if self.mw.state == "overview":
-                tooltip(tr.studying_no_cards_are_due_yet())
+        elif url == "exportPractice":
+            self.export_for_iphone()
         elif url == "anki":
             print("anki menu")
         elif url == "opts":
@@ -187,9 +194,6 @@ class Overview:
             shareLink = '<a class=smallLink href="review">Reviews and Updates</a>'
         else:
             shareLink = ""
-        if self.mw.col.sched._is_finished():
-            self._show_finished_screen()
-            return
         content = OverviewContent(
             deck=deck["name"],
             shareLink=shareLink,
@@ -204,9 +208,6 @@ class Overview:
             js=["js/vendor/jquery.min.js"],
             context=self,
         )
-
-    def _show_finished_screen(self) -> None:
-        self.web.load_sveltekit_page("congrats")
 
     def _desc(self, deck: dict[str, Any]) -> str:
         if deck["dyn"]:
@@ -226,44 +227,12 @@ class Overview:
         return f'<div class="descfont descmid description {dyn}">{desc}</div>'
 
     def _table(self) -> str:
-        counts = list(self.mw.col.sched.counts())
-        current_did = self.mw.col.decks.get_current_id()
-        deck_node = self.mw.col.sched.deck_due_tree(current_did)
-
-        but = self.mw.button
-        if self.mw.col.v3_scheduler():
-            assert deck_node is not None
-            buried_new = deck_node.new_count - counts[0]
-            buried_learning = deck_node.learn_count - counts[1]
-            buried_review = deck_node.review_count - counts[2]
-        else:
-            buried_new = buried_learning = buried_review = 0
-        buried_label = tr.studying_counts_differ()
-
-        def number_row(title: str, klass: str, count: int, buried_count: int) -> str:
-            buried = f"{buried_count:+}" if buried_count else ""
-            return f"""
-<tr>
-    <td>{title}:</td>
-    <td>
-        <b>
-            <span class={klass}>{count}</span>
-            <span class=bury-count title="{buried_label}">{buried}</span>
-        </b>
-    </td>
-</tr>
-"""
-
-        return f"""
-<table width=400 cellpadding=5>
-<tr><td align=center valign=top>
-<table cellspacing=5>
-{number_row(tr.actions_new(), "new-count", counts[0], buried_new)}
-{number_row(tr.scheduling_learning(), "learn-count", counts[1], buried_learning)}
-{number_row(tr.studying_to_review(), "review-count", counts[2], buried_review)}
-</table>
-</td><td align=center>
-{but("study", tr.studying_study_now(), id="study", extra=" autofocus")}</td></tr></table>"""
+        if not self.card_count:
+            return "<p>No active cards in this deck.</p>"
+        button = self.mw.button(
+            "study", tr.studying_study_now(), id="study", extra=" autofocus"
+        )
+        return f"<p>{self.card_count} {'card' if self.card_count == 1 else 'cards'}</p>{button}"
 
     _body = """
 <center>
@@ -274,6 +243,24 @@ class Overview:
 </center>
 """
 
+    def export_for_iphone(self) -> None:
+        deck = self.mw.col.decks.current()
+        filename = deck["name"].replace("::", " - ").replace("/", "-")
+        path = getSaveFile(
+            self.mw,
+            "Export for iPhone",
+            "practiceExport",
+            "Practice deck",
+            ".ankipractice",
+            filename + ".ankipractice",
+        )
+        if path:
+            QueryOp(
+                parent=self.mw,
+                op=lambda col: export_practice_deck(col, deck["id"], Path(path)),
+                success=lambda _: tooltip("Practice deck exported"),
+            ).with_progress().run_in_background()
+
     def edit_description(self) -> None:
         DeckDescriptionDialog(self.mw)
 
@@ -283,6 +270,7 @@ class Overview:
     def _renderBottom(self) -> None:
         links = [
             ["O", "opts", tr.actions_options()],
+            ["", "exportPractice", "Export for iPhone"],
         ]
         is_dyn = self.mw.col.decks.current()["dyn"]
         if is_dyn:

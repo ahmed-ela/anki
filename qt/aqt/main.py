@@ -1239,7 +1239,6 @@ title="{}" {}>{}</button>""".format(
 
     def onStudyKey(self) -> None:
         if self.state == "overview":
-            self.col.startTimebox()
             self.moveToState("review")
         else:
             self.moveToState("overview")
