@@ -149,6 +149,7 @@ struct LibraryView: View {
 
 struct CounterRow: View {
     let counts: PracticeCounts
+    var font: Font = .subheadline
 
     var body: some View {
         HStack(spacing: 12) {
@@ -156,9 +157,39 @@ struct CounterRow: View {
             Text("Learning \(counts.learning)").foregroundStyle(.red)
             Text("Done \(counts.done)").foregroundStyle(.green)
         }
-        .font(.subheadline)
+        .font(font)
         .monospacedDigit()
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct StudyLayout<Content: View>: View {
+    let counts: PracticeCounts?
+    let pass: Int?
+    @ViewBuilder var content: Content
+    @ScaledMetric(relativeTo: .caption) private var footerHeight: CGFloat = 16
+
+    var body: some View {
+        GeometryReader { area in
+            // The controls already clear the safe edge by 8 points. Use the idle space
+            // beneath them, leaving clearance for the home indicator on short insets.
+            let extensionBelow = min(footerHeight + 2 - 8, max(0, area.safeAreaInsets.bottom - 16))
+            VStack(spacing: 0) {
+                VStack(spacing: 12) { content }
+                if let counts, let pass {
+                    HStack(spacing: 12) {
+                        CounterRow(counts: counts, font: .caption)
+                        Text("Pass \(pass)").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .frame(minHeight: footerHeight)
+                    .padding(.top, 2)
+                }
+            }
+            .padding(.top, 8)
+            .padding(.bottom, pass == nil ? 8 : -extensionBelow)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 }
 
@@ -211,10 +242,11 @@ struct SessionView: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        StudyLayout(counts: pass?.counts(total: entry.count),
+                    pass: pass.flatMap { $0.finished ? nil : $0.number }) {
             if let pass, let deck {
-                CounterRow(counts: pass.counts(total: entry.count))
                 if pass.finished {
+                    CounterRow(counts: pass.counts(total: entry.count))
                     Spacer()
                     ContentUnavailableView(entry.count == 0 ? "This deck is empty" : "Deck complete",
                                            systemImage: "checkmark.circle")
@@ -224,7 +256,6 @@ struct SessionView: View {
                     Spacer()
                 } else {
                     HStack {
-                        Text("Pass \(pass.number)").bold()
                         Spacer()
                         Text("Card \(pass.index + 1) of \(pass.cards.count)").monospacedDigit()
                     }.font(.subheadline).foregroundStyle(.secondary).padding(.horizontal)
@@ -247,7 +278,6 @@ struct SessionView: View {
                 }
             } else { ProgressView() }
         }
-        .padding(.vertical, 8)
         .controlSize(.large)
         .buttonStyle(.borderedProminent)
         .navigationTitle(entry.title)

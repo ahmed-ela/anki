@@ -15,6 +15,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import unquote, urlsplit
 
+from aqt import colors
 from aqt import practice_history as history
 from aqt.practice_delta import api
 from aqt.practice_sync import exchange
@@ -35,6 +36,7 @@ from aqt.qt import (
     QWebEngineProfile,
     QWebEngineView,
 )
+from aqt.theme import theme_manager
 
 
 class DeckTree(QTreeWidget):
@@ -149,7 +151,11 @@ class Reader(QDialog):
         self.web.setPage(QWebEnginePage(self.profile, self.web))
         self.layout_.addWidget(self.web)
         row = QHBoxLayout()
-        self.layout_.addLayout(row)
+        row.setSpacing(self.layout_.spacing())
+        bottom = QVBoxLayout()
+        bottom.setSpacing(0)
+        self.layout_.addLayout(bottom)
+        bottom.addLayout(row)
         self.controls = {}
         for name, fn in (
             ("Decks", self.index),
@@ -162,6 +168,20 @@ class Reader(QDialog):
             row.addWidget(button)
             button.clicked.connect(fn)
             self.controls[name] = button
+        # Use the dialog's existing bottom margin for progress.
+        margins = self.layout_.contentsMargins()
+        self.layout_.setContentsMargins(
+            margins.left(), margins.top(), margins.right(), 0
+        )
+        self.footer = QLabel()
+        self.footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        font = self.footer.font()
+        font.setPixelSize(min(12, max(9, margins.bottom() - 2)))
+        self.footer.setFont(font)
+        self.footer.setFixedHeight(
+            max(margins.bottom(), self.footer.fontMetrics().height())
+        )
+        bottom.addWidget(self.footer)
         self.search.textChanged.connect(self.filter)
         self.listing.itemClicked.connect(self.select)
         self.finished.connect(self.stop)
@@ -244,6 +264,7 @@ class Reader(QDialog):
                 done(f.result())
             except Exception as exc:
                 self.label.setText(str(exc))
+                self.label.show()
 
         self.manager.mw.taskman.run_in_background(work, finished, uses_collection=False)
 
@@ -263,6 +284,8 @@ class Reader(QDialog):
         self.did = None
         self.current = None
         self.label.setText("Choose a deck")
+        self.label.show()
+        self.footer.clear()
         self.web.hide()
         self.search.show()
         self.listing.show()
@@ -292,6 +315,8 @@ class Reader(QDialog):
         self.web.show()
         self.buttons("Decks")
         self.label.setText("Opening deck…")
+        self.label.show()
+        self.footer.clear()
         did = self.did
 
         def ready(result):
@@ -349,6 +374,8 @@ class Reader(QDialog):
             self.current = None
             self.web.setHtml("")
             self.label.setText("Deck complete")
+            self.label.show()
+            self.footer.clear()
             self.buttons("Decks")
             return
         rnd, _, cid = min(pending, key=lambda item: (item[2] != preferred, item))
@@ -372,8 +399,11 @@ class Reader(QDialog):
         counts = [0, 0, 0]
         for card in self.members:
             counts[self.checkpoint.get(card, (0, 1))[0]] += 1
-        self.label.setText(
-            f"Pass {rnd}     New {counts[0]}     Learning {counts[1]}     Done {counts[2]}"
+        self.label.hide()
+        self.footer.setText(
+            f'<span style="color:{theme_manager.var(colors.STATE_NEW)}">New {counts[0]}</span> &nbsp; '
+            f'<span style="color:{theme_manager.var(colors.STATE_LEARN)}">Learning {counts[1]}</span> &nbsp; '
+            f'<span style="color:{theme_manager.var(colors.STATE_REVIEW)}">Done {counts[2]}</span> &nbsp; Pass {rnd}'
         )
         self.display(False)
         self.buttons("Decks", "Show answer")

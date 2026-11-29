@@ -206,6 +206,25 @@ final class PracticeUITests: XCTestCase {
         Thread.sleep(forTimeInterval:2)
     }
 
+    private func checkStudyFooter(_ app: XCUIApplication) {
+        let show = app.buttons["Show answer"]
+        let counts = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "New ", "Done ")).firstMatch
+        let pass = app.staticTexts["Pass 1"]
+        XCTAssertTrue(show.waitForExistence(timeout: 8))
+        let front = show.frame
+        XCTAssertGreaterThanOrEqual(counts.frame.minY, front.maxY - 0.5)
+        show.tap()
+        let wrong = app.buttons["Wrong"], right = app.buttons["Right"]
+        XCTAssertTrue(right.waitForExistence(timeout: 8))
+        XCTAssertEqual(wrong.frame.minY, front.minY, accuracy: 0.5)
+        XCTAssertEqual(right.frame.minY, front.minY, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(counts.frame.minY, right.frame.maxY - 0.5)
+        XCTAssertLessThan(counts.frame.minY - right.frame.maxY, 8)
+        XCTAssertGreaterThan(pass.frame.minX, counts.frame.maxX)
+        XCTAssertEqual(pass.frame.midY, counts.frame.midY, accuracy: 1)
+        XCTAssertLessThanOrEqual(pass.frame.maxY, app.frame.maxY)
+    }
+
     func testImportedSubdeckWithMissingParent() throws {
         let app = XCUIApplication()
         let root = "! Outline " + UUID().uuidString
@@ -221,6 +240,7 @@ final class PracticeUITests: XCTestCase {
         XCTAssertTrue(lesson.waitForExistence(timeout: 5))
         lesson.tap()
         XCTAssertTrue(app.webViews.staticTexts["Card 1"].waitForExistence(timeout: 8))
+        checkStudyFooter(app)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["Collapse " + root].tap()
         XCTAssertFalse(lesson.exists)
@@ -256,6 +276,7 @@ final class PracticeUITests: XCTestCase {
             let values = ungrouped.components(separatedBy: CharacterSet.decimalDigits.inverted).compactMap(Int.init)
             XCTAssertEqual(values.count, 3)
             XCTAssertEqual(values.reduce(0, +), totals[level])
+            if level == 2 { checkStudyFooter(app) }
             app.navigationBars.buttons.element(boundBy: 0).tap()
         }
 

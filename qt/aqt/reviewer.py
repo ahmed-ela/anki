@@ -696,6 +696,14 @@ class Reviewer:
 
     def _bottomHTML(self) -> str:
         return """
+<style>
+.practice-controls { position: relative; display: inline-block; }
+.practice-progress {
+  position: absolute; top: calc(100%% - 9px); left: 50%%; transform: translateX(-50%%);
+  white-space: nowrap; font-size: 10px; line-height: 11px; font-variant-numeric: tabular-nums;
+}
+.practice-pass { margin-inline-start: .75em; }
+</style>
 <center id=outer>
 <table id=innertable width=100%% cellspacing=0 cellpadding=0>
 <tr>
@@ -727,7 +735,7 @@ timerStopped = false;
 
     def _showAnswerButton(self) -> None:
         middle = """
-<button title="{}" id="ansbut" onclick='pycmd("ans");'>{}<span class=stattxt>{}</span></button>""".format(
+<span class="practice-controls"><button title="{}" id="ansbut" onclick='pycmd("ans");'>{}</button>{}</span>""".format(
             tr.actions_shortcut_key(val=tr.studying_space()),
             tr.studying_show_answer(),
             self._remaining(),
@@ -758,9 +766,10 @@ timerStopped = false;
             return ""
         counts = self.session.counts()
         return (
-            f'<span class="new-count" title="New">{counts.new}</span> + '
+            f'<span class="practice-progress"><span class="new-count" title="New">{counts.new}</span> + '
             f'<span class="learn-count" title="Learning"><u>{counts.learning}</u></span> + '
-            f'<span class="review-count" title="Done">{counts.done}</span>'
+            f'<span class="review-count" title="Done">{counts.done}</span> '
+            f'<span class="practice-pass">Pass {self.pass_number}</span></span>'
         )
 
     def _defaultEase(self) -> Literal[2]:
@@ -768,11 +777,10 @@ timerStopped = false;
 
     def _answerButtons(self) -> str:
         return f"""<center><table cellpadding=0><tr><td class=stat2 align=center>
-<div style="position:relative; display:inline-block">
-<span class="stattxt" style="top:6px">{self._remaining()}</span>
+<div class="practice-controls">
 <button data-ease="1" title="1" onclick='pycmd("ease1")'>Wrong</button>
 <button data-ease="2" id="defease" title="2" onclick='pycmd("ease2")'>Right</button>
-</div></td></tr></table></center>"""
+{self._remaining()}</div></td></tr></table></center>"""
 
     # Leeches
     ##########################################################################

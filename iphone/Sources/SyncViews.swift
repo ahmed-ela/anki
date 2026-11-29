@@ -86,14 +86,12 @@ struct SyncedSessionView: View {
     }
   }
   var body: some View {
-    VStack(spacing: 12) {
-      CounterRow(counts: totals)
+    StudyLayout(counts: totals, pass: waiting ? nil : card?.round) {
       if waiting {
         Spacer()
         ProgressView("Opening deck…")
         Spacer()
       } else if let card, let deck {
-        Text("Pass \(card.round)").font(.subheadline.bold()).foregroundStyle(.secondary)
         CardView(deck: deck, html: html, ordinal: ordinal).id(ObjectIdentifier(deck))
         if showingAnswer {
           HStack {
@@ -119,6 +117,7 @@ struct SyncedSessionView: View {
           }.padding(.horizontal)
         }
       } else {
+        CounterRow(counts: totals)
         Spacer()
         ContentUnavailableView(
           entry.count == 0 ? "This deck is empty" : "Deck complete", systemImage: "checkmark.circle"
@@ -139,7 +138,7 @@ struct SyncedSessionView: View {
         Spacer()
       }
     }
-    .padding(.vertical, 8).controlSize(.large).buttonStyle(.borderedProminent)
+    .controlSize(.large).buttonStyle(.borderedProminent)
     .navigationTitle(entry.title).navigationBarTitleDisplayMode(.inline)
     .reviewUndo(lastGrade, perform: undo)
     .onAppear { startLoading() }
