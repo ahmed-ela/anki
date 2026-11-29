@@ -9,6 +9,7 @@ struct PracticeApp: App {
 struct LibraryView: View {
     @State private var decks: [DeckEntry] = []
     @State private var path: [DeckEntry] = []
+    @State private var counts: [UUID: PracticeCounts] = [:]
     @State private var importing = false
     @State private var error: String?
     @Environment(\.scenePhase) private var scenePhase
@@ -17,6 +18,9 @@ struct LibraryView: View {
         let files = try FileManager.default.contentsOfDirectory(at: .documentsDirectory, includingPropertiesForKeys: nil)
         decks = files.filter { $0.pathExtension.lowercased() == "ankipractice" }
             .compactMap { try? Deck($0).entry() }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        for entry in decks {
+            counts[entry.exportID] = try Checkpoint(for: entry).load(count: entry.count).counts(total: entry.count)
+        }
     }
 
     private func open(_ source: URL) {
@@ -45,7 +49,9 @@ struct LibraryView: View {
                 NavigationLink(value: deck) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(deck.title).font(.headline)
-                        Text("\(deck.count) cards").font(.subheadline).foregroundStyle(.secondary)
+                        if let totals = counts[deck.exportID] {
+                            CounterRow(counts: totals)
+                        }
                     }
                 }
             }
@@ -71,6 +77,11 @@ struct LibraryView: View {
                 do { try refresh() } catch { self.error = error.localizedDescription }
             }
         }
+        .onChange(of: path) { _, newPath in
+            if newPath.isEmpty {
+                do { try refresh() } catch { self.error = error.localizedDescription }
+            }
+        }
         .onOpenURL(perform: open)
         .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(exportedAs: "com.ahmedelamin.ankipractice.deck")]) { result in
             switch result {
@@ -81,6 +92,21 @@ struct LibraryView: View {
         .alert("Couldn’t open deck", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") { error = nil }
         } message: { Text(error ?? "") }
+    }
+}
+
+struct CounterRow: View {
+    let counts: PracticeCounts
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text("New \(counts.new)").foregroundStyle(.blue)
+            Text("Learning \(counts.learning)").foregroundStyle(.red)
+            Text("Done \(counts.done)").foregroundStyle(.green)
+        }
+        .font(.subheadline)
+        .monospacedDigit()
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -95,28 +121,31 @@ struct SessionView: View {
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
 
-    private func display(_ next: Pass, answer: Bool) throws {
+    private func display(_ state: Pass, answer: Bool) throws {
+        var next = state
         if !next.finished, let deck {
             (ordinal, html) = try deck.card(at: next.cards[next.index], answer: answer)
+            next.currentShown = true
         }
+        if !answer { try checkpoint?.save(next) }
         showingAnswer = answer
         pass = next
     }
 
-    private func start() {
+    private func start(again: Bool = false) {
         do {
             deck = try Deck(entry.url)
             let state = try Checkpoint(for: entry)
             checkpoint = state
-            try display(state.load(count: entry.count), answer: false)
+            let next = again ? Pass(count: entry.count) : try state.load(count: entry.count)
+            try display(next, answer: false)
         } catch { self.error = error.localizedDescription }
     }
 
     private func grade(right: Bool) {
-        guard var next = pass, showingAnswer, let checkpoint else { return }
+        guard var next = pass, showingAnswer else { return }
         do {
             next.grade(right: right)
-            try checkpoint.save(next)
             try display(next, answer: false)
         } catch { self.error = error.localizedDescription }
     }
@@ -124,12 +153,13 @@ struct SessionView: View {
     var body: some View {
         VStack(spacing: 12) {
             if let pass, let deck {
+                CounterRow(counts: pass.counts(total: entry.count))
                 if pass.finished {
                     Spacer()
                     ContentUnavailableView(entry.count == 0 ? "This deck is empty" : "Deck complete",
                                            systemImage: "checkmark.circle")
                     if entry.count > 0 {
-                        Button("Practice again", action: start).buttonStyle(.borderedProminent)
+                        Button("Practice again") { start(again: true) }.buttonStyle(.borderedProminent)
                     }
                     Spacer()
                 } else {

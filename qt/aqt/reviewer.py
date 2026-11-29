@@ -7,7 +7,6 @@ import json
 import re
 from collections.abc import Callable, Sequence
 from enum import Enum, auto
-from pathlib import Path
 from typing import Any, Literal, Match
 
 import aqt
@@ -112,11 +111,7 @@ class Reviewer:
             self.session.close()
         col = self.mw.col
         deck = col.decks.get_current_id()
-        self.session = PracticeSession(
-            Path(col.path).with_suffix(".practice.sqlite"),
-            deck,
-            practice_cards(col, deck),
-        )
+        self.session = PracticeSession(col, deck)
         self.mw.setStateShortcuts(self._shortcutKeys())  # type: ignore
         self.web.set_bridge_command(self._linkHandler, self)
         self.bottom.web.set_bridge_command(self._linkHandler, ReviewerBottomBar(self))
@@ -212,7 +207,7 @@ class Reviewer:
             try:
                 self.card = self.mw.col.get_card(card_id)
             except NotFoundError:
-                self.session.answer(card_id, self.pass_number, right=True)
+                self.session.discard(card_id)
                 continue
             self.card.start_timer()
             return
@@ -318,6 +313,8 @@ class Reviewer:
         )
         self._update_flag_icon()
         self._update_mark_icon()
+        assert self.session
+        self.session.mark_seen(c.id)
         self._showAnswerButton()
         self.mw.web.setFocus()
         # user hook
@@ -741,16 +738,25 @@ timerStopped = false;
         )
 
     def _remaining(self) -> str:
-        return f"Pass {self.pass_number}"
+        if not self.mw.col.conf["dueCounts"] or self.session is None:
+            return ""
+        counts = self.session.counts()
+        return (
+            f'<span class="new-count" title="New">{counts.new}</span> + '
+            f'<span class="learn-count" title="Learning"><u>{counts.learning}</u></span> + '
+            f'<span class="review-count" title="Done">{counts.done}</span>'
+        )
 
     def _defaultEase(self) -> Literal[2]:
         return 2
 
     def _answerButtons(self) -> str:
-        return """<center><table><tr>
-<td><button data-ease="1" title="1" onclick='pycmd("ease1")'>Wrong</button></td>
-<td><button data-ease="2" id="defease" title="2" onclick='pycmd("ease2")'>Right</button></td>
-</tr></table></center>"""
+        return f"""<center><table cellpadding=0><tr><td class=stat2 align=center>
+<div style="position:relative; display:inline-block">
+<span class="stattxt" style="top:6px">{self._remaining()}</span>
+<button data-ease="1" title="1" onclick='pycmd("ease1")'>Wrong</button>
+<button data-ease="2" id="defease" title="2" onclick='pycmd("ease2")'>Right</button>
+</div></td></tr></table></center>"""
 
     # Leeches
     ##########################################################################

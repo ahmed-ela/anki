@@ -86,17 +86,32 @@ final class Deck {
     }
 }
 
+struct PracticeCounts {
+    let new: Int
+    let learning: Int
+    let done: Int
+}
+
 /// Positions are assigned by the desktop exporter in first-pass order.
 struct Pass: Codable {
     var cards: [Int]
     var index = 0
     var misses: [Int] = []
     var number = 1
+    // Older checkpoints only recorded grades.
+    var currentShown: Bool?
 
     init(count: Int) { cards = Array(0..<count) }
     var finished: Bool { cards.isEmpty }
 
+    func counts(total: Int) -> PracticeCounts {
+        let pending = cards.count - index + misses.count
+        let unseen = number == 1 && !finished ? cards.count - index - (currentShown == true ? 1 : 0) : 0
+        return PracticeCounts(new: unseen, learning: pending - unseen, done: total - pending)
+    }
+
     mutating func grade(right: Bool) {
+        currentShown = false
         if !right { misses.append(cards[index]) }
         index += 1
         if index == cards.count {
@@ -120,7 +135,7 @@ struct Checkpoint {
     func load(count: Int) throws -> Pass {
         guard FileManager.default.fileExists(atPath: url.path) else { return Pass(count: count) }
         let saved = try JSONDecoder().decode(Pass.self, from: Data(contentsOf: url))
-        guard !saved.finished, saved.cards.indices.contains(saved.index),
+        guard saved.finished || saved.cards.indices.contains(saved.index),
               (saved.cards + saved.misses).allSatisfy({ (0..<count).contains($0) }) else {
             return Pass(count: count)
         }
@@ -128,10 +143,6 @@ struct Checkpoint {
     }
 
     func save(_ pass: Pass) throws {
-        if pass.finished {
-            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-        } else {
-            try JSONEncoder().encode(pass).write(to: url, options: .atomic)
-        }
+        try JSONEncoder().encode(pass).write(to: url, options: .atomic)
     }
 }

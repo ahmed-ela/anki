@@ -21,7 +21,7 @@ from aqt.operations.scheduling import (
     rebuild_filtered_deck,
     unbury_deck,
 )
-from aqt.practice import practice_cards
+from aqt.practice import PracticeCounts, overview_counts
 from aqt.practice_export import export_practice_deck
 from aqt.sound import av_player
 from aqt.toolbar import BottomBar
@@ -67,10 +67,10 @@ class Overview:
         self.refresh()
 
     def refresh(self) -> None:
-        def success(card_count: int) -> None:
+        def success(counts: PracticeCounts) -> None:
             if self.mw.state != "overview":
                 return
-            self.card_count = card_count
+            self.counts = counts
             self._refresh_needed = False
             self._renderPage()
             self._renderBottom()
@@ -79,7 +79,7 @@ class Overview:
 
         QueryOp(
             parent=self.mw,
-            op=lambda col: len(practice_cards(col, col.decks.get_current_id())),
+            op=overview_counts,
             success=success,
         ).run_in_background()
 
@@ -227,12 +227,27 @@ class Overview:
         return f'<div class="descfont descmid description {dyn}">{desc}</div>'
 
     def _table(self) -> str:
-        if not self.card_count:
-            return "<p>No active cards in this deck.</p>"
-        button = self.mw.button(
-            "study", tr.studying_study_now(), id="study", extra=" autofocus"
+        counts = self.counts
+        label = (
+            "Practice again"
+            if counts.done and not (counts.new or counts.learning)
+            else tr.studying_study_now()
         )
-        return f"<p>{self.card_count} {'card' if self.card_count == 1 else 'cards'}</p>{button}"
+        action = (
+            self.mw.button("study", label, id="study", extra=" autofocus")
+            if any(counts)
+            else "No active cards in this deck."
+        )
+
+        def row(label: str, klass: str, count: int) -> str:
+            return f'<tr><td>{label}:</td><td><b><span class="{klass}">{count}</span></b></td></tr>'
+
+        return f"""
+<table width=400 cellpadding=5><tr><td align=center valign=top><table cellspacing=5>
+{row(tr.actions_new(), "new-count", counts.new)}
+{row(tr.scheduling_learning(), "learn-count", counts.learning)}
+{row("Done", "review-count", counts.done)}
+</table></td><td align=center>{action}</td></tr></table>"""
 
     _body = """
 <center>

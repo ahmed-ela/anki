@@ -23,6 +23,7 @@ from aqt.operations.deck import (
     set_current_deck,
     set_deck_collapsed,
 )
+from aqt.practice import PracticeCounts, deck_counts
 from aqt.qt import *
 from aqt.sound import av_player
 from aqt.toolbar import BottomBar
@@ -39,6 +40,7 @@ class RenderData:
     """Data from collection that is required to show the page."""
 
     tree: DeckTreeNode
+    counts: dict[int, PracticeCounts]
     current_deck_id: DeckId
     sched_upgrade_required: bool
 
@@ -158,8 +160,10 @@ class DeckBrowser:
         if not reuse:
 
             def get_data(col: Collection) -> RenderData:
+                tree = col.sched.deck_due_tree()
                 return RenderData(
-                    tree=col.sched.deck_due_tree(),
+                    tree=tree,
+                    counts=deck_counts(col, tree),
                     current_deck_id=col.decks.get_current_id(),
                     sched_upgrade_required=not col.v3_scheduler(),
                 )
@@ -205,8 +209,12 @@ class DeckBrowser:
     def _renderDeckTree(self, top: DeckTreeNode) -> str:
         buf = """
 <tr><th colspan=5 align=start>{}</th>
-<th class=count>Total cards</th>
-<th class=optscol></th></tr>""".format(tr.decks_deck())
+<th class=count>{}</th>
+<th class=count>{}</th>
+<th class=count>Done</th>
+<th class=optscol></th></tr>""".format(
+            tr.decks_deck(), tr.actions_new(), tr.scheduling_learning()
+        )
         buf += self._topLevelDragRow()
 
         ctx = RenderDeckNodeContext(current_deck_id=self._render_data.current_deck_id)
@@ -261,7 +269,12 @@ class DeckBrowser:
             html.escape(node.name),
         )
 
-        buf += f"<td align=end>{node.total_including_children}</td>"
+        counts = self._render_data.counts[node.deck_id]
+        for count, klass in zip(
+            counts, ("new-count", "learn-count", "review-count"), strict=True
+        ):
+            color = klass if count else "zero-count"
+            buf += f'<td align=end><span class="{color}">{count}</span></td>'
         # options
         buf += (
             "<td align=center class=opts><a onclick='return pycmd(\"opts:%d\");'>"
@@ -274,7 +287,7 @@ class DeckBrowser:
         return buf
 
     def _topLevelDragRow(self) -> str:
-        return "<tr class='top-level-drag-row'><td colspan='6'>&nbsp;</td></tr>"
+        return "<tr class='top-level-drag-row'><td colspan='9'>&nbsp;</td></tr>"
 
     # Options
     ##########################################################################

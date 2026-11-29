@@ -12,25 +12,38 @@ final class PracticeUITests: XCTestCase {
             XCTAssertTrue(deck.waitForExistence(timeout: 12), app.debugDescription)
             deck.tap()
         }
-        func grade(_ card: Int, _ pass: Int, right: Bool) {
+        func checkCounts(_ new: Int, _ learning: Int, _ done: Int) {
+            let counts = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@",
+                "New \(new)", "Learning \(learning)", "Done \(done)")).firstMatch
+            XCTAssertTrue(counts.waitForExistence(timeout: 5), app.debugDescription)
+        }
+        func grade(_ card: Int, _ pass: Int, right: Bool, counts: (Int, Int, Int)) {
             XCTAssertTrue(app.staticTexts["Pass \(pass)"].waitForExistence(timeout: 8), app.debugDescription)
             let front = app.webViews.staticTexts["Card \(card)"]
             XCTAssertTrue(front.waitForExistence(timeout: 8), app.debugDescription)
+            checkCounts(counts.0, counts.1, counts.2)
             app.buttons["Show answer"].tap()
+            checkCounts(counts.0, counts.1, counts.2)
             XCTAssertTrue(app.webViews.staticTexts["Answer \(card)"].waitForExistence(timeout: 8), app.debugDescription)
             app.buttons[right ? "Right" : "Wrong"].tap()
         }
-        grade(1, 1, right: false)
+        grade(1, 1, right: false, counts: (2, 1, 0))
         app.terminate()
         app.launch()
         openDeck()
-        grade(2, 1, right: true)
-        grade(3, 1, right: false)
-        grade(1, 2, right: false)
-        grade(3, 2, right: true)
-        grade(1, 3, right: true)
+        grade(2, 1, right: true, counts: (1, 2, 0))
+        grade(3, 1, right: false, counts: (0, 2, 1))
+        grade(1, 2, right: false, counts: (0, 2, 1))
+        grade(3, 2, right: true, counts: (0, 2, 1))
+        grade(1, 3, right: true, counts: (0, 1, 2))
         XCTAssertTrue(app.staticTexts["Deck complete"].waitForExistence(timeout: 5))
+        checkCounts(0, 0, 3)
+        app.terminate()
+        app.launch()
+        checkCounts(0, 0, 3)
+        openDeck()
         app.buttons["Practice again"].tap()
+        checkCounts(2, 1, 0)
         XCTAssertTrue(app.webViews.staticTexts["Card 1"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["Card 1 of 3"].exists)
     }
