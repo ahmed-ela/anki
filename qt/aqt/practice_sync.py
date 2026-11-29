@@ -6,7 +6,6 @@ import gzip
 import hashlib
 import http.client
 import json
-import os
 import shutil
 import sqlite3
 import tempfile
@@ -56,6 +55,8 @@ def request(
             conn.request("POST", path, json.dumps(data).encode(), hdr)
         res = conn.getresponse()
         raw = res.read(1_000_000)
+        if res.status == 401 and path == "/v1/auth/logout":
+            return {}
         if res.status != 200:
             raise ValueError(f"Sync server returned {res.status} {res.reason}.")
         return json.loads(raw)
@@ -191,23 +192,37 @@ class PracticeSync:
         self.timer.setInterval(15_000)
         qconnect(self.timer.timeout, self.tick)
         self.active = False
+        self.authenticating = False
         self.message = ""
         self.last_catalog = 0.0
         self.folder: Path | None = None
         self.busy = False
         self.config: dict = {}
         for title, operation in (
+            ("Sign in with Google…", self.sign_in),
+            ("Sign out of donkie", self.sign_out),
             ("Sync donkie now", lambda: self.tick(True)),
-            ("Pair iPhone with donkie", self.pair),
-            ("Configure donkie sync", self.configure),
         ):
             action = mw.form.menuTools.addAction(title)
+            if operation == self.sign_out:
+                self.account_action = action
             qconnect(action.triggered, lambda _=False, fn=operation: fn())
 
     def start(self):
         self.folder = Path(self.mw.pm.profileFolder())
         file = self.folder / "donkie-sync.json"
-        self.config = json.loads(file.read_text()) if file.is_file() else {}
+        from aqt.practice_login import load_credentials, save_credentials
+
+        try:
+            self.config = load_credentials(file)
+            if self.config.get("email") and "keychain" not in self.config:
+                save_credentials(file, self.config)
+        except (OSError, ValueError) as exc:
+            from aqt.utils import tooltip
+
+            self.config = {}
+            tooltip(str(exc))
+        self.update_account_menu()
         self.last_catalog = 0
         self.active = True
         open_practice_db(self.mw.col).close()
@@ -225,7 +240,7 @@ class PracticeSync:
             return
         if not self.config:
             if manual:
-                self.configure()
+                self.sign_in()
             return
         if self.busy:
             if manual:
@@ -301,7 +316,17 @@ class PracticeSync:
                         reviewer._showEaseButtons()
                     else:
                         reviewer._showAnswerButton()
-            if check_catalog:
+            if check_catalog and config.get("email"):
+                self.google_catalog(
+                    col,
+                    config,
+                    folder / "donkie-cache",
+                    path,
+                    same_profile,
+                    uploaded,
+                    finish,
+                )
+            elif check_catalog:
                 self.mw.taskman.run_in_background(
                     lambda: prepare(col, config, folder / "donkie-cache", path),
                     prepared,
@@ -313,73 +338,173 @@ class PracticeSync:
             lambda: exchange(path, config), exchanged, uses_collection=False
         )
 
-    def pair(self):
-        from aqt.utils import showInfo
+    def google_catalog(self, col, config, cache, path, same_profile, uploaded, finish):
+        from aqt import practice_cloud as cloud
 
-        if not self.config:
-            self.configure()
-            return
-        config = self.config.copy()
-
-        def done(fut):
+        def planned(future):
             try:
-                code = fut.result()["code"]
+                action = future.result()
+                if not action or not same_profile():
+                    self.last_catalog = time.monotonic()
+                    finish()
+                    return
+                if action[0] == "upload":
+                    self.mw.taskman.run_in_background(
+                        lambda: cloud.publish(action, config, path),
+                        uploaded,
+                        uses_collection=False,
+                    )
+                else:
+                    _, remote, signature = action
+
+                    def downloaded(fut):
+                        try:
+                            with fut.result() as name:
+                                if (
+                                    not same_profile()
+                                    or self.mw.state not in ("deckBrowser", "overview")
+                                    or self.mw.app.activeModalWidget() is not None
+                                ):
+                                    finish(
+                                        "Return to the deck list to finish downloading."
+                                    )
+                                    return
+                                cloud.install(
+                                    col,
+                                    Path(name),
+                                    path,
+                                    signature,
+                                    remote["revision"],
+                                    remote["desktop"],
+                                )
+                                self.mw.reset()
+                                self.last_catalog = time.monotonic()
+                            finish()
+                        except Exception as exc:
+                            finish(exc)
+
+                    self.mw.taskman.run_in_background(
+                        lambda: cloud.stage_remote(config, remote, cache),
+                        downloaded,
+                        uses_collection=False,
+                    )
             except Exception as exc:
-                showInfo(str(exc))
-                return
-            showInfo(
-                f"On iPhone, open donkie and tap Pair with Mac.\n\n{code}\n\nThis code expires in ten minutes.\nServer: {config['server']}",
-                title="Pair iPhone",
-            )
+                finish(exc)
 
         self.mw.taskman.run_in_background(
-            lambda: request(config, "/v1/pair", {}), done, uses_collection=False
+            lambda: cloud.plan(col, config, cache, path), planned
         )
 
-    def configure(self):
-        from aqt.qt import QInputDialog, QLineEdit
-        from aqt.utils import showInfo
+    def update_account_menu(self):
+        email = self.config.get("email")
+        self.account_action.setEnabled(bool(email))
+        self.account_action.setText(
+            f"Sign out of {email}" if email else "Sign out of donkie"
+        )
 
-        if self.busy:
-            showInfo("Wait for the current sync to finish.")
+    def sign_in(self):
+        from aqt.practice_login import forget_key, save_credentials, sign_in
+        from aqt.utils import openLink, showInfo, tooltip
+
+        if not self.active or not self.folder or self.authenticating:
             return
-        server, ok = QInputDialog.getText(
-            self.mw,
-            "donkie sync",
-            "HTTPS server",
-            text=self.config.get("server", DEFAULT_SERVER),
-        )
-        if not ok:
-            return
-        token, ok = QInputDialog.getText(
-            self.mw, "donkie sync", "Mac access token", QLineEdit.EchoMode.Password
-        )
-        if not ok or not token:
-            return
-        config = {"server": server.strip().rstrip("/"), "token": token.strip()}
+        self.authenticating = True
         folder = self.folder
-        if not folder:
-            return
+        old = self.config.copy()
+        server = DEFAULT_SERVER
+
+        def launch(url):
+            self.mw.taskman.run_on_main(lambda: openLink(url))
 
         def done(fut):
+            self.authenticating = False
             try:
-                config["library"] = fut.result()["library"]
+                result = fut.result()
                 if self.folder != folder or not self.active:
                     return
-                if self.config and config["library"] != self.config["library"]:
-                    raise ValueError(
-                        "Use a separate Anki profile for a different library."
+                if self.busy:
+                    self.authenticating = True
+                    self.mw.progress.single_shot(500, lambda: done(fut), False)
+                    return
+                path = Path(self.mw.col.path).with_suffix(".practice.sqlite")
+                with closing(sqlite3.connect(path)) as db, db:
+                    bound = meta(db, "account_library") or old.get("library")
+                    if bound and bound != result["library"]:
+                        raise ValueError(
+                            "This profile belongs to another library. Sign in from a different Mac profile."
+                        )
+                    remote = result.get("revision", "")
+                    if (
+                        not bound
+                        and remote
+                        and self.mw.col.db.scalar("select count(*) from notes")
+                    ):
+                        raise ValueError(
+                            "Your cloud library already has cards. Use an empty Mac profile to download it."
+                        )
+                    put_meta(db, "account_library", result["library"])
+                result["server"] = server
+                result["existing_owner"] = bool(
+                    old.get("existing_owner")
+                    or (
+                        old.get("library") == result["library"] and not old.get("email")
                     )
-                with tempfile.NamedTemporaryFile(
-                    mode="w", dir=folder, delete=False
-                ) as f:
-                    json.dump(config, f)
-                os.replace(f.name, folder / "donkie-sync.json")
-                self.config = config
-                self.tick(True)
+                )
+                save_credentials(folder / "donkie-sync.json", result)
+                self.config = result
+                self.update_account_menu()
+                if old.get("token") and old.get("server") == server:
+                    self.mw.taskman.run_in_background(
+                        lambda: request(old, "/v1/auth/logout", {}),
+                        uses_collection=False,
+                    )
+                    forget_key(old)
+                self.last_catalog = 0
+                self.tick()
+                tooltip("Signed in as " + result["email"])
+            except Exception as exc:
+                showInfo(str(exc))
+
+        def exchange_login(body):
+            result = request({"server": server, "token": ""}, "/v1/auth/exchange", body)
+            result["revision"] = request({**result, "server": server}, "/v1/catalog")[
+                "revision"
+            ]
+            return result
+
+        self.mw.taskman.run_in_background(
+            lambda: sign_in(server, launch, exchange_login), done, uses_collection=False
+        )
+
+    def sign_out(self):
+        from aqt.utils import showInfo, tooltip
+
+        if not self.config.get("email") or not self.folder:
+            showInfo("This profile is not signed in with Google.")
+            return
+        if self.busy or self.authenticating:
+            tooltip("Wait for the current sync to finish.")
+            return
+        folder = self.folder
+        config = self.config.copy()
+        self.busy = True
+
+        def done(fut):
+            self.busy = False
+            try:
+                fut.result()
+                if self.folder != folder or not self.active:
+                    return
+                (folder / "donkie-sync.json").unlink(missing_ok=True)
+                from aqt.practice_login import forget_key
+
+                forget_key(config)
+                self.config = {}
+                self.update_account_menu()
+                tooltip("Signed out. This Mac profile keeps its offline collection.")
             except Exception as exc:
                 showInfo(str(exc))
 
         self.mw.taskman.run_in_background(
-            lambda: request(config, "/v1/catalog"), done, uses_collection=False
+            lambda: request(config, "/v1/auth/logout", {}), done, uses_collection=False
         )

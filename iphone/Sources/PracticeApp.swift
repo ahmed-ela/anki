@@ -8,7 +8,7 @@ struct PracticeApp: App {
 
 struct LibraryView: View {
     @StateObject private var sync = SyncStore()
-    @State private var pairing = false
+    @State private var confirmingSignOut = false
     @State private var decks: [DeckEntry] = []
     @State private var path: [DeckEntry] = []
     @State private var counts: [UUID: PracticeCounts] = [:]
@@ -29,7 +29,15 @@ struct LibraryView: View {
         }
     }
 
+    private func signIn() {
+        Task { do { try await GoogleLogin.start() } catch { self.error = error.localizedDescription } }
+    }
+
     private func open(_ source: URL) {
+        if source.scheme == "com.ahmedelamin.donkie" {
+            Task { do { try await sync.completeSignIn(source); path = [] } catch { self.error = error.localizedDescription } }
+            return
+        }
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         do {
@@ -71,18 +79,25 @@ struct LibraryView: View {
                     ContentUnavailableView {
                         Label("No practice decks", systemImage: "rectangle.stack")
                     } description: {
-                        Text(sync.credentials == nil ? "Pair with your Mac to download decks and sync your practice." : sync.status)
+                        Text(sync.credentials == nil ? "Sign in to download your decks and sync your practice." : sync.status)
                     } actions: {
-                        if sync.credentials == nil { Button("Pair with Mac") { pairing=true }.buttonStyle(.borderedProminent) }
+                        if sync.credentials == nil { Button("Sign in with Google", action: signIn).buttonStyle(.borderedProminent) }
                         Button("Open deck…") { importing = true }.buttonStyle(.borderedProminent)
                     }
                 }
             }
             .navigationTitle("Practice decks")
             .toolbar {
-                if sync.credentials == nil {
-                    Button { pairing=true } label: { Label("Pair with Mac", systemImage:"link") }
-                } else {
+                Menu {
+                    if let email = sync.credentials?.email {
+                        Text(email)
+                        Button("Sign in with Google", action: signIn)
+                        Button("Sign out", role: .destructive) { confirmingSignOut = true }
+                    } else {
+                        Button("Sign in with Google", action: signIn)
+                    }
+                } label: { Label("Account", systemImage: "person.crop.circle") }
+                if sync.credentials != nil {
                     Button { Task { await sync.sync() } } label: { Label("Sync now",systemImage:"arrow.triangle.2.circlepath") }.disabled(sync.busy)
                 }
                 Button { importing = true } label: { Label("Open deck", systemImage: "plus") }
@@ -94,7 +109,6 @@ struct LibraryView: View {
             .safeAreaInset(edge:.bottom) {
                 if sync.credentials != nil && !sync.status.isEmpty { Text(sync.status).font(.footnote).foregroundStyle(.secondary) }
             }
-            .sheet(isPresented:$pairing) { PairView(sync:sync) }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active {
@@ -116,6 +130,11 @@ struct LibraryView: View {
                 try? await Task.sleep(for:.seconds(15))
             } while !Task.isCancelled
         }
+        .confirmationDialog("Sign out of donkie on this iPhone?", isPresented: $confirmingSignOut) {
+            Button("Sign out", role: .destructive) {
+                Task { do { try await sync.signOut(); path = [] } catch { self.error = error.localizedDescription } }
+            }
+        }
         .onOpenURL(perform: open)
         .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(exportedAs: "com.ahmedelamin.ankipractice.deck")]) { result in
             switch result {
@@ -123,7 +142,7 @@ struct LibraryView: View {
             case .failure(let err): error = err.localizedDescription
             }
         }
-        .alert("Couldn’t open deck", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+        .alert("donkie", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") { error = nil }
         } message: { Text(error ?? "") }
     }

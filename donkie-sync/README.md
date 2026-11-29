@@ -1,14 +1,17 @@
 # donkie sync
 
-The Mac publishes a compressed library with rendered cards, deck membership and media. Paired devices exchange incremental progress keyed by Anki card ID. A new practice session increments the card’s generation. Within a generation, completed cards stay completed and missed cards advance monotonically through the passes. A single SQLite database on the library volume stores progress and hashed device credentials.
+Each Google account has a private library identified by Google's stable account ID. The Mac publishes an editable Anki collection with media and a smaller rendered library for iPhone. A new Mac profile can download the editable collection. Both clients exchange incremental grades by card ID. Completed cards stay completed within a session, and restarting a deck increments its practice generation.
+
+Clients open the system browser to sign in with Google. The service requests only OpenID and verified email, validates the browser state and cookie, then exchanges a single-use code with the initiating app using PKCE. The app keeps an individual revocable session in its device keychain. The server stores session hashes and expirations. Google credentials stay on the server. Upon first sign-in a new account gets an empty library. An administrator migrating an existing library can first reserve its ID for the owner's verified email in the `reserved_accounts` table. After that first sign-in, the library follows the Google account ID. Linked accounts require Google sign-in on every device.
 
 ## Deploy on Kubernetes
 
-From this directory, with the intended cluster selected, apply the manifest and load the API source into its namespace.
+Create a Google Auth Platform web client with the HTTPS redirect URI `https://YOUR-SYNC-HOST/auth/google/callback`. Configure its audience in Google Cloud. Save the Google client JSON privately. The server uses the first redirect URI in that file. For a different host, update the sync endpoint in both client builds. From this directory, load the service and its configuration into the intended cluster.
 
 ```sh
 kubectl apply -f edge.yaml
-kubectl -n donkie-sync create configmap sync-api --from-file=server.py --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n donkie-sync create secret generic google-oauth --from-file=google.json=/private/path/client.json --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n donkie-sync create configmap sync-api --from-file=server.py --from-file=google_login.py --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n donkie-sync rollout status deployment/edge
 ```
 
@@ -19,10 +22,6 @@ kubectl -n donkie-sync exec deploy/edge -c edge -- tailscale --socket=/tmp/tails
 kubectl -n donkie-sync exec deploy/edge -c edge -- tailscale --socket=/tmp/tailscaled.sock funnel --bg --https=443 http://127.0.0.1:8787
 ```
 
-Provision a separate library per Mac profile. The following command returns its library ID and private owner token. Enter the HTTPS server address and token in **Tools → Configure donkie sync**, then use **Pair iPhone with donkie** for the phone. Only the owner can publish card content or generate a ten-minute, single-use pairing code. The paired phone can download content and exchange progress.
-
-```sh
-kubectl -n donkie-sync exec deploy/edge -c api -- python -B /app/server.py --create-library
-```
+In **Tools → Sign in with Google** on the Mac, choose the account that owns the collection. For an existing cloud collection, use an empty profile on a new Mac. Select the same account on the phone. The first download includes offline media. A Mac profile stays bound to its original library when signed out. Sign in from a separate profile to use another account.
 
 The two persistent volumes contain the library and Tailscale node state. Both must survive pod replacement. The manifest requests storage from the cluster’s default storage class. The HTTP health check is public. Access to library content and progress requires a bearer token.

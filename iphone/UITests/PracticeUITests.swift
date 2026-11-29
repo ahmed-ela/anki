@@ -49,16 +49,9 @@ final class PracticeUITests: XCTestCase {
     }
 
     func testLivePairedLibraryResumesDesktopPass() throws {
-        guard let code = ProcessInfo.processInfo.environment["DONKIE_TEST_PAIR_CODE"], !code.isEmpty else { throw XCTSkip("Requires an isolated paired sync server fixture.") }
+        guard ProcessInfo.processInfo.environment["DONKIE_TEST_EXISTING_FIXTURE"] == "1" else { throw XCTSkip("Requires an isolated signed-in fixture library.") }
         let app = XCUIApplication()
         app.launch()
-        if app.navigationBars.buttons["Pair with Mac"].exists {
-            app.navigationBars.buttons["Pair with Mac"].tap()
-            let field = app.textFields["Code from your Mac"]
-            field.tap()
-            field.typeText(code)
-            app.buttons["Pair"].tap()
-        }
         let deck = app.buttons.containing(.staticText, identifier: "Sync verification").firstMatch
         XCTAssertTrue(deck.waitForExistence(timeout: 60), app.debugDescription)
         deck.tap()
@@ -71,6 +64,33 @@ final class PracticeUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.navigationBars.buttons["Sync now"].tap()
         XCTAssertTrue(app.staticTexts["Up to date"].waitForExistence(timeout: 15))
+    }
+
+    func testGoogleSignInDownloadsAccountLibrary() throws {
+        guard let email = ProcessInfo.processInfo.environment["DONKIE_TEST_GOOGLE_EMAIL"] else {
+            throw XCTSkip("Requires an interactive Google account and an isolated simulator.")
+        }
+        let app = XCUIApplication()
+        app.launch()
+        if !app.buttons["Sign in with Google"].exists { app.navigationBars.buttons["Account"].tap() }
+        app.buttons["Sign in with Google"].firstMatch.tap()
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 20))
+        // The host completes Google's consent flow for this device's challenge.
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let deadline = Date().addingTimeInterval(600)
+        while Date() < deadline {
+            let returnButtons = [safari.buttons["Open"].firstMatch, springboard.buttons["Open"].firstMatch]
+            if let button = returnButtons.first(where: { $0.exists && $0.isHittable }) {
+                button.tap()
+                break
+            }
+            if app.staticTexts["Downloading decks…"].exists || app.staticTexts["Up to date"].exists { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+        }
+        XCTAssertTrue(app.staticTexts["Up to date"].waitForExistence(timeout: 900))
+        app.navigationBars.buttons["Account"].tap()
+        XCTAssertTrue(app.staticTexts[email].waitForExistence(timeout: 10) || app.buttons[email].exists, app.debugDescription)
     }
 
     private func makeDeck() throws -> URL {

@@ -69,8 +69,11 @@ spec:
             periodSeconds: 20
           volumeMounts:
             - {name: library, mountPath: /data}
+            - {name: oauth, mountPath: /run/donkie, readOnly: true}
             - {name: source, mountPath: /app, readOnly: true}
       volumes:
+        - name: oauth
+          secret: {secretName: google-oauth, defaultMode: 0440, optional: true}
         - name: source
           configMap: {name: sync-api}
         - name: library

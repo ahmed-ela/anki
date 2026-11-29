@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import hmac
 import json
@@ -13,11 +12,11 @@ import shutil
 import sqlite3
 import tempfile
 import threading
-import time
-import uuid
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+import google_login
 
 ROOT = Path(os.environ.get("DONKIE_DATA", "/data"))
 MAX_PACKAGE = 3 * 1024**3
@@ -41,7 +40,10 @@ def initialize():
         CREATE TABLE IF NOT EXISTS pairs(hash TEXT PRIMARY KEY, library TEXT NOT NULL REFERENCES libraries(id), expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS states(library TEXT NOT NULL, card INTEGER NOT NULL, epoch INTEGER NOT NULL, stage INTEGER NOT NULL, round INTEGER NOT NULL, rev INTEGER NOT NULL, PRIMARY KEY(library,card));
         CREATE INDEX IF NOT EXISTS changes ON states(library,rev);
+        CREATE TABLE IF NOT EXISTS desktops(library TEXT PRIMARY KEY REFERENCES libraries(id),
+            revision TEXT NOT NULL, sha TEXT NOT NULL);
         """)
+        google_login.initialize(db)
 
 
 def digest(value):
@@ -155,56 +157,75 @@ class API(BaseHTTPRequestHandler):
         self.connection.settimeout(90)
         try:
             with closing(db_open()) as db:
+                if google_login.handle(self, db, device):
+                    return
                 if self.command == "GET" and self.path == "/health":
                     self.reply({"ok": True})
-                    return
-                if self.command == "POST" and self.path == "/v1/connect":
-                    code = self.body().get("code", "")
-                    if not isinstance(code, str) or not re.fullmatch(
-                        "[A-Z2-9]{12}", code
-                    ):
-                        raise Problem(403, "Invalid or expired pairing code")
-                    with db:
-                        db.execute("BEGIN IMMEDIATE")
-                        pair = db.execute(
-                            "DELETE FROM pairs WHERE hash=? AND expires>? RETURNING library",
-                            (digest(code), time.time()),
-                        ).fetchone()
-                        if not pair:
-                            raise Problem(403, "Invalid or expired pairing code")
-                        result = {
-                            "library": pair[0],
-                            "token": device(db, pair[0], False),
-                        }
-                    self.reply(result)
                     return
                 auth = self.headers.get("Authorization", "")
                 ident = (
                     db.execute(
-                        "SELECT library, owner FROM devices WHERE hash=?",
+                        """SELECT d.library,d.owner FROM devices d LEFT JOIN sessions s ON s.hash=d.hash
+                        WHERE d.hash=? AND (s.expires>unixepoch() OR (s.hash IS NULL AND
+                        NOT EXISTS (SELECT 1 FROM accounts WHERE library=d.library)))""",
                         (digest(auth[7:]),),
                     ).fetchone()
                     if auth.startswith("Bearer ")
                     else None
                 )
                 if not ident:
-                    raise Problem(401, "Pair this device to sync")
+                    raise Problem(401, "Sign in with Google to sync")
                 library, owner = ident
+                if self.command == "POST" and self.path == "/v1/auth/logout":
+                    with db:
+                        db.execute(
+                            "DELETE FROM devices WHERE hash=?", (digest(auth[7:]),)
+                        )
+                    self.reply({"signed_out": True})
+                    return
                 if self.command == "GET" and self.path in (
                     "/v1/catalog",
                     "/v1/package",
+                    "/v1/desktop",
                 ):
                     sha, size = db.execute(
                         "SELECT package,size FROM libraries WHERE id=?", (library,)
                     ).fetchone()
+                    desktop = (
+                        db.execute(
+                            "SELECT sha,revision FROM desktops WHERE library=?",
+                            (library,),
+                        ).fetchone()
+                        if owner
+                        else None
+                    )
                     if self.path == "/v1/catalog":
                         self.reply(
                             {
                                 "library": library,
                                 "revision": sha or "",
                                 "size": size or 0,
+                                "desktop": desktop[0]
+                                if desktop and desktop[1] == sha
+                                else "",
+                                "desktop_base": desktop[0] if desktop else "",
                             }
                         )
+                    elif self.path == "/v1/desktop":
+                        if not desktop or desktop[1] != sha:
+                            raise Problem(404, "Sync the source Mac first.")
+                        with (ROOT / library / ("desktop-" + desktop[0])).open(
+                            "rb"
+                        ) as f:
+                            self.send_response(200)
+                            self.send_header("Content-Type", "application/octet-stream")
+                            self.send_header("Cache-Control", "private, no-store")
+                            self.send_header("ETag", '"' + desktop[0] + '"')
+                            self.send_header(
+                                "Content-Length", str(os.fstat(f.fileno()).st_size)
+                            )
+                            self.end_headers()
+                            shutil.copyfileobj(f, self.wfile, 256 * 1024)
                     elif sha:
                         # Open before sending headers so concurrent uploads always yield one complete version.
                         with (ROOT / library / sha).open("rb") as f:
@@ -224,26 +245,15 @@ class API(BaseHTTPRequestHandler):
                     with db:
                         result = reconcile(db, library, self.body())
                     self.reply(result)
-                elif self.command == "POST" and self.path == "/v1/pair" and owner:
-                    code = "".join(
-                        secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
-                        for _ in range(12)
-                    )
-                    with db:
-                        db.execute(
-                            "DELETE FROM pairs WHERE expires<? OR library=?",
-                            (time.time(), library),
-                        )
-                        db.execute(
-                            "INSERT INTO pairs VALUES(?,?,?)",
-                            (digest(code), library, time.time() + 600),
-                        )
-                    self.reply({"code": code})
-                elif self.command == "PUT" and self.path == "/v1/package" and owner:
+                elif (
+                    self.command == "PUT"
+                    and self.path in ("/v1/package", "/v1/desktop")
+                    and owner
+                ):
                     self.upload(db, library)
                 else:
                     raise Problem(404, "Unknown operation")
-        except Problem as exc:
+        except (Problem, google_login.LoginError) as exc:
             self.reply({"error": str(exc)}, exc.status)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             return
@@ -261,7 +271,18 @@ class API(BaseHTTPRequestHandler):
             (old,) = db.execute(
                 "SELECT package FROM libraries WHERE id=?", (library,)
             ).fetchone()
-            if self.headers.get("If-Match") != (old or "") and old != sha:
+            native = self.path == "/v1/desktop"
+            previous = db.execute(
+                "SELECT sha FROM desktops WHERE library=?", (library,)
+            ).fetchone()
+            desktop = previous[0] if previous else ""
+            if self.headers.get("X-Desktop-Base", "") != desktop and not (
+                native and sha == desktop
+            ):
+                raise Problem(409, "The editable library changed. Sync again.")
+            if native and not old:
+                raise Problem(409, "Publish the practice library first.")
+            if self.headers.get("If-Match") != (old or "") and (native or old != sha):
                 raise Problem(409, "Library changed. Sync again.")
             if shutil.disk_usage(folder).free < size + 512 * 1024**2:
                 raise Problem(507, "Insufficient storage")
@@ -282,7 +303,21 @@ class API(BaseHTTPRequestHandler):
                     os.fsync(f.fileno())
                 if not hmac.compare_digest(hash_.hexdigest(), sha):
                     raise Problem(400, "Corrupt upload")
-                tmp.replace(folder / sha)
+                filename = "desktop-" + sha if native else sha
+                tmp.replace(folder / filename)
+                if native:
+                    with db:
+                        db.execute(
+                            "INSERT OR REPLACE INTO desktops VALUES(?,?,?)",
+                            (library, old, sha),
+                        )
+                    for other in folder.glob("desktop-*"):
+                        if other.name != filename and re.fullmatch(
+                            r"desktop-[0-9a-f]{64}", other.name
+                        ):
+                            other.unlink(missing_ok=True)
+                    self.reply({"revision": sha})
+                    return
                 with db:
                     db.execute(
                         "UPDATE libraries SET package=?,size=? WHERE id=?",
@@ -302,14 +337,5 @@ class API(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--create-library", action="store_true")
-    args = parser.parse_args()
     initialize()
-    if args.create_library:
-        with closing(db_open()) as db, db:
-            library = str(uuid.uuid4())
-            db.execute("INSERT INTO libraries(id) VALUES(?)", (library,))
-            print(json.dumps({"library": library, "token": device(db, library, True)}))
-    else:
-        ThreadingHTTPServer(("127.0.0.1", 8787), API).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", 8787), API).serve_forever()

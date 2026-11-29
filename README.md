@@ -1,6 +1,6 @@
 # donkie
 
-donkie is a fork of Anki for whole-deck practice on Mac and iPhone. Each pass shows every card in that pass once. **Right** retires a card for the session. **Wrong** brings it back on the next pass. Practice works offline. Paired devices sync deck content from the Mac and exchange practice progress in both directions.
+donkie is a fork of Anki for whole-deck practice on Mac and iPhone. Each pass shows every card in that pass once. **Right** retires a card for the session. **Wrong** brings it back on the next pass. Practice works offline. Sign in with the same Google account on Mac and iPhone to sync your decks, media and practice progress.
 
 [Using donkie on iPhone](./iphone/README.md)
 

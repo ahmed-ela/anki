@@ -652,6 +652,11 @@ class AnkiQt(QMainWindow):
 
     def loadCollection(self) -> bool:
         try:
+            from pathlib import Path
+
+            from aqt.practice_cloud import recover
+
+            recover(Path(self.pm.profileFolder()))
             self._loadCollection()
         except Exception as e:
             if "FileTooNew" in str(e):

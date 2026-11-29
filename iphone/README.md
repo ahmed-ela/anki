@@ -1,12 +1,12 @@
 # donkie for iPhone
 
-On the Mac, choose **Tools → Pair iPhone with donkie**. On the iPhone, tap **Pair with Mac** and enter the code within ten minutes. Keep the phone app open for the initial library download. After that, the phone can practice offline and send its progress the next time the app is open and connected.
+On the Mac, choose **Tools → Sign in with Google**. On the iPhone, tap **Sign in with Google**, choose the same account, then tap **Return to donkie**. Keep the phone app open for the initial library download. After that, the phone can practice offline and send its progress the next time the app is open and connected.
 
-Create and edit decks on the Mac. The Mac publishes active cards, subdecks and their local media to the paired library. Both devices exchange practice progress automatically while open. To sync immediately, choose **Tools → Sync donkie now** on the Mac or tap **Sync now** on the iPhone.
+Create and edit decks on the Mac. The Mac publishes active cards, subdecks and their local media to the account’s library. Both devices exchange practice progress automatically while open. To sync immediately, choose **Tools → Sync donkie now** on the Mac or tap **Sync now** on the iPhone.
 
 **New** counts unseen cards, **Learning** counts cards seen and still in progress, and **Done** counts cards marked correct. **Wrong** moves a card to the next pass. **Right** completes it for this session. You finish the whole first pass before any misses return. Starting the deck again after completion resets its counts on both devices.
 
-You can also use **Export for iPhone** to transfer an offline snapshot through Files or AirDrop. When you pair later, donkie can carry over an imported deck’s progress if its name, card order and rendered cards still match the Mac deck. Other snapshots remain available for separate offline practice.
+You can also use **Export for iPhone** to transfer an offline snapshot through Files or AirDrop. When you sign in later, donkie can carry over an imported deck’s progress if its name, card order and rendered cards still match the Mac deck. Other snapshots remain available for separate offline practice.
 
 ## Build and test
 

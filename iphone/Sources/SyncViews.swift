@@ -1,45 +1,5 @@
 import SwiftUI
 
-struct PairView: View {
-  @ObservedObject var sync: SyncStore
-  @Environment(\.dismiss) private var dismiss
-  @State private var server = SyncStore.defaultServer
-  @State private var code = ""
-  @State private var error = ""
-  @State private var working = false
-  var body: some View {
-    NavigationStack {
-      Form {
-        Section {
-          TextField("Code from your Mac", text: $code).textInputAutocapitalization(.characters)
-            .autocorrectionDisabled()
-        } header: {
-          Text("Pairing code")
-        } footer: {
-          Text("In donkie on your Mac, choose Tools → Pair iPhone with donkie.")
-        }
-        DisclosureGroup("Server") {
-          TextField("HTTPS address", text: $server).keyboardType(.URL).textInputAutocapitalization(
-            .never
-          ).autocorrectionDisabled()
-        }
-        if !error.isEmpty { Text(error).foregroundStyle(.red) }
-        Button(working ? "Pairing…" : "Pair") {
-          working = true
-          Task {
-            do {
-              try await sync.pair(server: server, code: code)
-              dismiss()
-            } catch { self.error = error.localizedDescription }
-            working = false
-          }
-        }.disabled(working || code.isEmpty)
-      }.navigationTitle("Pair with Mac")
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-    }
-  }
-}
-
 struct SyncedSessionView: View {
   let entry: DeckEntry
   @ObservedObject var sync: SyncStore

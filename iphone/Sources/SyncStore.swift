@@ -8,39 +8,15 @@ struct SyncCredentials: Codable {
   var library: UUID
   var token: String
 
-  private static let query: [String: Any] = [
-    kSecClass as String: kSecClassGenericPassword,
-    kSecAttrService as String: "donkie.practice.sync",
-    kSecAttrAccount as String: "paired-library",
-  ]
-
+  var email: String? = nil
   static func load() throws -> Self? {
-    var query = query
-    query[kSecReturnData as String] = true
-    var item: CFTypeRef?
-    let status = SecItemCopyMatching(query as CFDictionary, &item)
-    if status == errSecItemNotFound { return nil }
-    guard status == errSecSuccess, let data = item as? Data else {
-      throw PracticeError("Unlock the phone to access sync.")
-    }
-    return try JSONDecoder().decode(Self.self, from: data)
+    guard let value = try SecureItem.load(account: "paired-library") else { return nil }
+    return try JSONDecoder().decode(Self.self, from: value)
+  }
+  func save() throws {
+    try SecureItem.save(JSONEncoder().encode(self), account: "paired-library")
   }
 
-  func save() throws {
-    let data = try JSONEncoder().encode(self)
-    var attributes = Self.query
-    attributes[kSecValueData as String] = data
-    attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    let added = SecItemAdd(attributes as CFDictionary, nil)
-    if added == errSecSuccess { return }
-    guard added == errSecDuplicateItem,
-      SecItemUpdate(
-        Self.query as CFDictionary,
-        [kSecValueData as String: data] as CFDictionary) == errSecSuccess
-    else {
-      throw PracticeError("Could not save the pairing to Keychain.")
-    }
-  }
 }
 
 struct SyncedCard: Equatable {
@@ -319,7 +295,8 @@ private struct CatalogInfo: Decodable {
   let library: UUID
   let revision: String
 }
-private struct PairResponse: Decodable {
+private struct AccountSession: Decodable {
+  let email: String?
   let library: UUID
   let token: String
 }
@@ -392,27 +369,56 @@ final class SyncStore: ObservableObject {
     }
     return http
   }
-  func pair(server: String, code: String) async throws {
-    guard let url = URL(string: server), url.scheme == "https", url.host != nil, url.user == nil,
-      url.password == nil,
-      url.path.isEmpty || url.path == "/", url.query == nil, url.fragment == nil
-    else { throw PracticeError("Enter an HTTPS server address.") }
-    let req = request(
-      url, "v1/connect",
-      data: try JSONEncoder().encode([
-        "code": code.uppercased().filter { !$0.isWhitespace && $0 != "-" }
-      ]))
-    let (data, resp) = try await session.data(for: req)
-    _ = try check(resp)
-    let reply = try JSONDecoder().decode(PairResponse.self, from: data)
-    let value = SyncCredentials(server: url, library: reply.library, token: reply.token)
+  func completeSignIn(_ url: URL) async throws {
+    let proof = try GoogleLogin.finish(url)
+    let server = URL(string: Self.defaultServer)!
+    let (data, response) = try await session.data(
+      for: request(server, "v1/auth/exchange", data: try JSONEncoder().encode(proof)))
+    _ = try check(response)
+    let reply = try JSONDecoder().decode(AccountSession.self, from: data)
+    guard let email = reply.email else {
+      throw PracticeError("Google sign-in did not return an account.")
+    }
+    if let previous = credentials, previous.library != reply.library, let database,
+      try !database.outgoing().isEmpty
+    {
+      throw PracticeError("Sync your current account’s pending grades before switching accounts.")
+    }
+    let value = SyncCredentials(
+      server: server, library: reply.library, token: reply.token, email: email)
     let store = try SyncDatabase(library: value.library)
+    let previous = credentials
     try value.save()
     credentials = value
     database = store
-    Task { await sync() }
+    entries = []
+    counts = [:]
+    status = "Syncing…"
+    change += 1
+    catalogChange += 1
+    try refresh()
+    try? SecureItem.remove(account: "google-login")
+    if let previous { try? await revoke(previous) }
+    await sync()
   }
-
+  private func revoke(_ value: SyncCredentials) async throws {
+    let (_, response) = try await session.data(
+      for: request(value.server, "v1/auth/logout", token: value.token, data: Data("{}".utf8)))
+    if (response as? HTTPURLResponse)?.statusCode != 401 { _ = try check(response) }
+  }
+  func signOut() async throws {
+    guard let value = credentials else { return }
+    try await revoke(value)
+    try SecureItem.remove(account: "paired-library")
+    try? SecureItem.remove(account: "google-login")
+    credentials = nil
+    database = nil
+    entries = []
+    counts = [:]
+    status = ""
+    catalogChange += 1
+    change += 1
+  }
   func schedule() {
     delayed?.cancel()
     delayed = Task {
@@ -423,7 +429,10 @@ final class SyncStore: ObservableObject {
   func sync() async {
     guard !busy, let credentials, let store = database else { return }
     busy = true
-    defer { busy = false }
+    defer {
+      busy = false
+      if self.credentials?.token != credentials.token, self.credentials != nil { schedule() }
+    }
     do {
       var changed = false
       repeat {
@@ -433,6 +442,7 @@ final class SyncStore: ObservableObject {
           credentials.server, "v1/progress", token: credentials.token,
           data: try JSONEncoder().encode(upload))
         let (data, response) = try await session.data(for: req)
+        guard self.credentials?.token == credentials.token else { return }
         _ = try check(response)
         let page = try JSONDecoder().decode(ProgressPage.self, from: data)
         if try store.merge(page, sent: batch) { changed = true }
@@ -444,6 +454,7 @@ final class SyncStore: ObservableObject {
       }
       let (meta, resp) = try await session.data(
         for: request(credentials.server, "v1/catalog", token: credentials.token))
+      guard self.credentials?.token == credentials.token else { return }
       _ = try check(resp)
       let record = try JSONDecoder().decode(CatalogInfo.self, from: meta)
       guard record.library == credentials.library else {
@@ -453,6 +464,7 @@ final class SyncStore: ObservableObject {
         status = "Downloading decks…"
         let (file, response) = try await session.download(
           for: request(credentials.server, "v1/package", token: credentials.token))
+        guard self.credentials?.token == credentials.token else { return }
         let http = try check(response)
         let revision =
           http.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(
@@ -463,6 +475,10 @@ final class SyncStore: ObservableObject {
         try refresh()
       }
       status = record.revision.isEmpty ? "Waiting for your Mac to sync its decks." : "Up to date"
-    } catch { status = "Sync pending. " + error.localizedDescription }
+    } catch {
+      if self.credentials?.token == credentials.token {
+        status = "Sync pending. " + error.localizedDescription
+      }
+    }
   }
 }

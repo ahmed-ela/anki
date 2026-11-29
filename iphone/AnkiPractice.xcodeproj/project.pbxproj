@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		377F6C694E812DC0F4DF1551 /* GoogleLogin.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFEB37ABF6D003979B00647E /* GoogleLogin.swift */; };
 		3A7BD8EBE7279A62A72303E6 /* Deck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34C7E99D7B6F43A2D694867A /* Deck.swift */; };
 		41348C21FC82F62CE1CAB718 /* SyncStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F35B952A0974AE3A1A91383 /* SyncStore.swift */; };
 		86C0D88E53B40BEA567E7019 /* CardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F5A3489D0032F50839704F4 /* CardView.swift */; };
@@ -37,6 +38,7 @@
 		6626D3FD604C06DDD14D2B0A /* PracticeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PracticeUITests.swift; sourceTree = "<group>"; };
 		778DA7FFA30402998569FDE7 /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
 		7F5A3489D0032F50839704F4 /* CardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardView.swift; sourceTree = "<group>"; };
+		DFEB37ABF6D003979B00647E /* GoogleLogin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleLogin.swift; sourceTree = "<group>"; };
 		E1F90DE443B3F83A3CCDB844 /* PracticeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PracticeApp.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -93,6 +95,7 @@
 				611FAF42F933889BE2616832 /* Assets.xcassets */,
 				7F5A3489D0032F50839704F4 /* CardView.swift */,
 				34C7E99D7B6F43A2D694867A /* Deck.swift */,
+				DFEB37ABF6D003979B00647E /* GoogleLogin.swift */,
 				E1F90DE443B3F83A3CCDB844 /* PracticeApp.swift */,
 				1F35B952A0974AE3A1A91383 /* SyncStore.swift */,
 				5C4888B1B3D53224CDBAFC1B /* SyncViews.swift */,
@@ -192,6 +195,7 @@
 			files = (
 				86C0D88E53B40BEA567E7019 /* CardView.swift in Sources */,
 				3A7BD8EBE7279A62A72303E6 /* Deck.swift in Sources */,
+				377F6C694E812DC0F4DF1551 /* GoogleLogin.swift in Sources */,
 				FFDD7FA537C4BCA8BA6CF21A /* PracticeApp.swift in Sources */,
 				41348C21FC82F62CE1CAB718 /* SyncStore.swift in Sources */,
 				BB015C4381160AB7035450E6 /* SyncViews.swift in Sources */,
@@ -251,7 +255,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -365,7 +369,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
