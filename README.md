@@ -1,4 +1,10 @@
-# Anki
+# donkie
+
+donkie is a fork of Anki for whole-deck practice on Mac and iPhone. Each pass shows every card in that pass once. **Right** retires a card for the session. **Wrong** brings it back on the next pass. Practice progress is saved locally.
+
+[Using donkie on iPhone](./iphone/README.md)
+
+## Upstream Anki
 
 [![Build Status](https://github.com/ankitects/anki/actions/workflows/ci.yml/badge.svg)](https://github.com/ankitects/anki/actions/workflows/ci.yml)
 [![Documentation](https://img.shields.io/badge/docs-dev--docs.ankiweb.net-blue)](https://dev-docs.ankiweb.net)

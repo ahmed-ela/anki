@@ -1,6 +1,6 @@
-# Anki Practice for iPhone
+# donkie for iPhone
 
-Open a deck in the Mac fork and choose **Export for iPhone**. Transfer the resulting `.ankipractice` file through Files or AirDrop and open it in **Anki Practice**. Each export includes a snapshot of the selected deck and its subdecks, with rendered cards and local media. The phone stores the imported deck and its progress locally.
+Open a deck in the Mac fork and choose **Export for iPhone**. Transfer the resulting `.ankipractice` file through Files or AirDrop and open it in **donkie**. Each export includes a snapshot of the selected deck and its subdecks, with rendered cards and local media. The phone stores the imported deck and its progress locally.
 
 **Show answer** reveals the card. **Wrong** saves it for the next pass. **Right** removes it from the session. Leaving a deck or closing the app saves your place. After completing a deck, **Practice again** starts a new first pass. Export a fresh copy after editing cards on the Mac. Each export has its own progress.
 

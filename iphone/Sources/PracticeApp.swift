@@ -54,7 +54,7 @@ struct LibraryView: View {
                     ContentUnavailableView {
                         Label("No practice decks", systemImage: "rectangle.stack")
                     } description: {
-                        Text("In Anki Practice on your Mac, open a deck and choose Export for iPhone.")
+                        Text("In donkie on your Mac, open a deck and choose Export for iPhone.")
                     } actions: {
                         Button("Open deck…") { importing = true }.buttonStyle(.borderedProminent)
                     }

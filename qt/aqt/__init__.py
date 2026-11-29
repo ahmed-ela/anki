@@ -709,6 +709,7 @@ def _run(argv: list[str] | None = None, exec: bool = True) -> AnkiApp | None:
     QCoreApplication.setApplicationName("Anki")
     QGuiApplication.setDesktopFileName("anki")
     app = AnkiApp(argv)
+    app.setApplicationDisplayName("donkie")
     if app.secondInstance():
         # we've signaled the primary instance, so we should close
         return None

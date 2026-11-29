@@ -29,7 +29,7 @@ final class Deck {
         }
         guard try integer("PRAGMA application_id") == 1095782987,
               try integer("PRAGMA user_version") == 1 else {
-            throw PracticeError("Choose a deck created with Export for iPhone in Anki Practice.")
+            throw PracticeError("Choose a deck created with Export for iPhone in donkie.")
         }
     }
 

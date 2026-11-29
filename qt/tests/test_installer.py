@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import plistlib
 import shutil
 import sys
 from pathlib import Path
@@ -323,6 +324,10 @@ def test_build_and_package(out_dir: Path, cmd_args: argparse.Namespace) -> None:
     assert (out_dir / "CHANGELOG").exists()
     assert next(out_dir.rglob("qtwebengine_locales/*.pak"), None) is not None
     sources_root = get_briefcase_sources_path(out_dir)
+    if sys.platform == "darwin":
+        info = plistlib.loads((sources_root.parent / "Info.plist").read_bytes())
+        assert info["CFBundleIdentifier"] == "com.ahmedelamin.ankipractice"
+        assert info["CFBundleDisplayName"] == "donkie"
     for src_dir in (sources_root / "app", sources_root / "app_packages"):
         assert src_dir.exists()
         assert next(src_dir.rglob("*.py"), None) is None
@@ -390,6 +395,10 @@ def test_briefcase_environ_raises_when_uv_missing(monkeypatch, tmp_path: Path) -
 def test_briefcase_calls_receive_environ(
     mocker, out_dir: Path, cmd_args: argparse.Namespace
 ) -> None:
+    if sys.platform == "darwin":
+        info_path = get_briefcase_sources_path(out_dir).parent / "Info.plist"
+        info_path.parent.mkdir(parents=True)
+        info_path.write_bytes(plistlib.dumps({}))
     env = {"PATH": "uv-dir"}
     mocker.patch("tools.build_installer.get_briefcase_environ", return_value=env)
     mocker.patch("tools.build_installer.prune_webengine_locales")

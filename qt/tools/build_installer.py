@@ -7,6 +7,7 @@ import argparse
 import compileall
 import os
 import platform
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -121,7 +122,7 @@ def get_briefcase_sources_path(out_dir: Path) -> Path:
             / "anki"
             / "macos"
             / "app"
-            / "Anki.app"
+            / "donkie.app"
             / "Contents"
             / "Resources"
         )
@@ -332,6 +333,13 @@ def build(args: argparse.Namespace) -> None:
         cwd=out_dir,
         env=get_briefcase_environ(),
     )
+    if sys.platform == "darwin":
+        # Keep the bundle identifier used by the original practice build.
+        info_path = get_briefcase_sources_path(out_dir).parent / "Info.plist"
+        info = plistlib.loads(info_path.read_bytes())
+        info["CFBundleIdentifier"] = "com.ahmedelamin.ankipractice"
+        info_path.write_bytes(plistlib.dumps(info))
+
     prune_webengine_locales(out_dir)
     remove_visualstudio_debug_info(out_dir)
     compile_sources(out_dir, version)
