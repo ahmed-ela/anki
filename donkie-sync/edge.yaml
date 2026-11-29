@@ -1,0 +1,90 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: donkie-sync
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: edge-state
+  namespace: donkie-sync
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 128Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: edge
+  namespace: donkie-sync
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: donkie-edge}
+  template:
+    metadata:
+      labels: {app: donkie-edge}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: edge
+          image: tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+          command: [tailscaled]
+          args: [--tun=userspace-networking, --state=/state/tailscaled.state, --statedir=/state, --socket=/tmp/tailscaled.sock]
+          env:
+            - {name: HOME, value: /tmp}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 25m, memory: 48Mi}
+            limits: {cpu: 500m, memory: 180Mi}
+          volumeMounts:
+            - {name: state, mountPath: /state}
+            - {name: tmp, mountPath: /tmp}
+        - name: api
+          image: python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+          command: [python, -B, /app/server.py]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 50m, memory: 40Mi}
+            limits: {cpu: 600m, memory: 192Mi}
+          readinessProbe:
+            exec:
+              command: [python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health',timeout=2).read()"]
+            periodSeconds: 20
+          volumeMounts:
+            - {name: library, mountPath: /data}
+            - {name: source, mountPath: /app, readOnly: true}
+      volumes:
+        - name: source
+          configMap: {name: sync-api}
+        - name: library
+          persistentVolumeClaim: {claimName: library-data}
+        - name: state
+          persistentVolumeClaim: {claimName: edge-state}
+        - name: tmp
+          emptyDir: {sizeLimit: 32Mi}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: library-data
+  namespace: donkie-sync
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 12Gi}

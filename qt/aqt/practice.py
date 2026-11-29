@@ -31,36 +31,47 @@ class PracticeCounts(NamedTuple):
 
 def open_practice_db(col: Collection) -> sqlite3.Connection:
     db = sqlite3.connect(Path(col.path).with_suffix(".practice.sqlite"))
-    if db.execute("PRAGMA user_version").fetchone()[0]:
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
         return db
     try:
         with db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("PRAGMA user_version").fetchone()[0]:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version >= 2:
                 return db
-            db.execute("""CREATE TABLE IF NOT EXISTS pending (
-                deck INTEGER, card INTEGER, pass INTEGER, position INTEGER,
-                PRIMARY KEY (deck, card))""")
-            db.execute("""CREATE INDEX IF NOT EXISTS practice_order
-                ON pending (deck, pass, position)""")
-            db.execute("CREATE INDEX IF NOT EXISTS pending_card ON pending(card)")
+            if version == 0:
+                db.execute("""CREATE TABLE IF NOT EXISTS pending (
+                    deck INTEGER, card INTEGER, pass INTEGER, position INTEGER,
+                    PRIMARY KEY (deck, card))""")
+                db.execute("""CREATE INDEX IF NOT EXISTS practice_order
+                    ON pending (deck, pass, position)""")
+                db.execute("CREATE INDEX IF NOT EXISTS pending_card ON pending(card)")
+                db.execute(
+                    "CREATE TABLE progress (card INTEGER PRIMARY KEY, done INTEGER NOT NULL)"
+                )
+                # Old sessions removed correct cards from the queue. Recover those
+                # completions where a deck still has a checkpoint. A pending card
+                # in any overlapping deck takes precedence over an inferred result.
+                for (deck,) in db.execute("SELECT DISTINCT deck FROM pending"):
+                    if col.decks.get(deck, default=False):
+                        db.executemany(
+                            """INSERT OR IGNORE INTO progress
+                            SELECT ?, 1 WHERE NOT EXISTS (SELECT 1 FROM pending WHERE card=?)""",
+                            ((cid, cid) for cid in practice_cards(col, deck)),
+                        )
+                db.execute(
+                    "INSERT OR IGNORE INTO progress SELECT card, 0 FROM pending WHERE pass>1"
+                )
+            db.execute("""CREATE TABLE card_state(card INTEGER PRIMARY KEY, epoch INTEGER NOT NULL,
+                stage INTEGER NOT NULL, round INTEGER NOT NULL, dirty INTEGER NOT NULL)""")
+            db.execute("""INSERT INTO card_state
+                SELECT p.card,0,p.done+1,coalesce(max(q.pass),1),1 FROM progress p
+                LEFT JOIN pending q ON q.card=p.card GROUP BY p.card""")
+            db.execute("CREATE INDEX dirty_cards ON card_state(card) WHERE dirty=1")
             db.execute(
-                "CREATE TABLE progress (card INTEGER PRIMARY KEY, done INTEGER NOT NULL)"
+                "CREATE TABLE sync_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
             )
-            # Old sessions removed correct cards from the queue. Recover those
-            # completions where a deck still has a checkpoint. A pending card
-            # in any overlapping deck takes precedence over an inferred result.
-            for (deck,) in db.execute("SELECT DISTINCT deck FROM pending"):
-                if col.decks.get(deck, default=False):
-                    db.executemany(
-                        """INSERT OR IGNORE INTO progress
-                        SELECT ?, 1 WHERE NOT EXISTS (SELECT 1 FROM pending WHERE card=?)""",
-                        ((cid, cid) for cid in practice_cards(col, deck)),
-                    )
-            db.execute(
-                "INSERT OR IGNORE INTO progress SELECT card, 0 FROM pending WHERE pass>1"
-            )
-            db.execute("PRAGMA user_version=1")
+            db.execute("PRAGMA user_version=2")
         return db
     except BaseException:
         db.close()
@@ -81,7 +92,7 @@ def deck_counts(col: Collection, tree: DeckTreeNode) -> dict[int, PracticeCounts
     visit(tree, set())
     counts = {did: [0, 0, 0] for did in ancestors}
     with closing(open_practice_db(col)) as db:
-        states = dict(db.execute("SELECT card, done FROM progress"))
+        states = dict(db.execute("SELECT card, stage-1 FROM card_state WHERE stage>0"))
     # Group by the membership pair before rolling up to each ancestor.
     groups: dict[tuple[int, int], list[int]] = {}
     for card, did, odid in col.db.all(
@@ -101,7 +112,7 @@ def deck_counts(col: Collection, tree: DeckTreeNode) -> dict[int, PracticeCounts
 def overview_counts(col: Collection) -> PracticeCounts:
     cards = practice_cards(col, col.decks.get_current_id())
     with closing(open_practice_db(col)) as db:
-        states = dict(db.execute("SELECT card, done FROM progress"))
+        states = dict(db.execute("SELECT card, stage-1 FROM card_state WHERE stage>0"))
     counts = [0, 0, 0]
     for cid in cards:
         counts[states.get(cid, -1) + 1] += 1
@@ -126,68 +137,50 @@ class PracticeSession:
                 "INSERT INTO eligible VALUES (?, ?)",
                 ((cid, position) for position, cid in enumerate(cards)),
             )
-            self.db.execute(
-                "DELETE FROM pending WHERE deck=? AND card NOT IN (SELECT card FROM eligible)",
-                (self.deck_id,),
-            )
-            if restart_if_complete and self.counts().done == len(cards):
-                self.db.execute(
-                    "DELETE FROM progress WHERE card IN (SELECT card FROM eligible)"
-                )
-            self.db.execute(
-                """INSERT OR IGNORE INTO pending (deck, card, pass, position)
-                SELECT ?, e.card, 1, e.position FROM eligible e
-                LEFT JOIN progress p ON p.card=e.card WHERE p.done IS NOT 1""",
-                (self.deck_id,),
-            )
+            if restart_if_complete and cards and self.counts().done == len(cards):
+                self.db.execute("""UPDATE card_state SET epoch=epoch+1,stage=0,round=1,dirty=1
+                    WHERE card IN (SELECT card FROM eligible)""")
 
     def prune(self, eligible: list[CardId]) -> None:
         self._sync(eligible, restart_if_complete=False)
 
     def counts(self) -> PracticeCounts:
         return PracticeCounts(
-            *self.db.execute("""SELECT count(*) FILTER (WHERE p.done IS NULL),
-            count(*) FILTER (WHERE p.done=0), count(*) FILTER (WHERE p.done=1)
-            FROM eligible e LEFT JOIN progress p ON p.card=e.card""").fetchone()
+            *self.db.execute("""SELECT count(*) FILTER (WHERE coalesce(s.stage,0)=0),
+            count(*) FILTER (WHERE s.stage=1), count(*) FILTER (WHERE s.stage=2)
+            FROM eligible e LEFT JOIN card_state s ON s.card=e.card""").fetchone()
         )
 
     def mark_seen(self, card: CardId) -> None:
         with self.db:
-            self.db.execute("INSERT OR IGNORE INTO progress VALUES (?, 0)", (card,))
+            self.db.execute(
+                """INSERT INTO card_state VALUES (?,0,1,1,1)
+                ON CONFLICT(card) DO UPDATE SET stage=1,dirty=1 WHERE stage=0""",
+                (card,),
+            )
 
     def current(self) -> tuple[CardId, int] | None:
-        return self.db.execute(
-            "SELECT card, pass FROM pending WHERE deck=? ORDER BY pass, position, card LIMIT 1",
-            (self.deck_id,),
-        ).fetchone()
+        return self.db.execute("""SELECT e.card,coalesce(s.round,1) AS visit FROM eligible e
+            LEFT JOIN card_state s ON s.card=e.card WHERE coalesce(s.stage,0)<2
+            ORDER BY visit, e.position LIMIT 1""").fetchone()
 
     def answer(self, card: CardId, pass_number: int, *, right: bool) -> None:
         with self.db:
-            if right:
-                answered = self.db.execute(
-                    "DELETE FROM pending WHERE deck=? AND card=? AND pass=?",
-                    (self.deck_id, card, pass_number),
-                )
-                if answered.rowcount:
-                    self.db.execute(
-                        "INSERT OR REPLACE INTO progress VALUES (?, 1)", (card,)
-                    )
-                    self.db.execute("DELETE FROM pending WHERE card=?", (card,))
-            else:
-                advanced = self.db.execute(
-                    "UPDATE pending SET pass=pass+1 WHERE deck=? AND card=? AND pass=?",
-                    (self.deck_id, card, pass_number),
-                )
-                if advanced.rowcount:
-                    self.db.execute(
-                        "INSERT OR IGNORE INTO progress VALUES (?, 0)", (card,)
-                    )
+            self.db.execute(
+                """INSERT INTO card_state VALUES (?,0,?,?,1)
+                ON CONFLICT(card) DO UPDATE SET stage=excluded.stage,round=excluded.round,dirty=1
+                WHERE stage<2 AND round=?""",
+                (
+                    card,
+                    2 if right else 1,
+                    pass_number if right else pass_number + 1,
+                    pass_number,
+                ),
+            )
 
     def discard(self, card: CardId) -> None:
         with self.db:
-            self.db.execute("DELETE FROM pending WHERE card=?", (card,))
             self.db.execute("DELETE FROM eligible WHERE card=?", (card,))
-            self.db.execute("DELETE FROM progress WHERE card=?", (card,))
 
     def close(self) -> None:
         self.db.close()

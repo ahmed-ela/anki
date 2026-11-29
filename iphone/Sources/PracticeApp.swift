@@ -7,6 +7,8 @@ struct PracticeApp: App {
 }
 
 struct LibraryView: View {
+    @StateObject private var sync = SyncStore()
+    @State private var pairing = false
     @State private var decks: [DeckEntry] = []
     @State private var path: [DeckEntry] = []
     @State private var counts: [UUID: PracticeCounts] = [:]
@@ -18,6 +20,10 @@ struct LibraryView: View {
         let files = try FileManager.default.contentsOfDirectory(at: .documentsDirectory, includingPropertiesForKeys: nil)
         decks = files.filter { $0.pathExtension.lowercased() == "ankipractice" }
             .compactMap { try? Deck($0).entry() }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        if let store = sync.database {
+            decks = try decks.filter { try !store.adopt($0) }
+            try sync.refresh()
+        }
         for entry in decks {
             counts[entry.exportID] = try Checkpoint(for: entry).load(count: entry.count).counts(total: entry.count)
         }
@@ -29,48 +35,66 @@ struct LibraryView: View {
         do {
             let original = source.standardizedFileURL
             let entry = try Deck(original).entry()
-            if let existing = decks.first(where: { $0.exportID == entry.exportID }) {
-                path = [existing]
-            } else if original.deletingLastPathComponent() == URL.documentsDirectory.standardizedFileURL {
-                try refresh()
-                path = [entry]
+            let target = URL.documentsDirectory.appending(component: entry.exportID.uuidString + ".ankipractice")
+            let saved: DeckEntry
+            if original.deletingLastPathComponent() == URL.documentsDirectory.standardizedFileURL {
+                saved = entry
             } else {
-                let target = URL.documentsDirectory.appending(component: entry.exportID.uuidString + ".ankipractice")
-                try FileManager.default.copyItem(at: original, to: target)
-                try refresh()
-                path = [try Deck(target).entry()]
+                if !FileManager.default.fileExists(atPath: target.path) {
+                    try FileManager.default.copyItem(at: original, to: target)
+                }
+                saved = try Deck(target).entry()
+            }
+            try refresh()
+            if let imported = decks.first(where: { $0.exportID == saved.exportID }) {
+                path = [imported]
+            } else if let synced = sync.entries.first(where: { $0.title == saved.title }) {
+                path = [synced]
             }
         } catch { self.error = error.localizedDescription }
     }
 
     var body: some View {
         NavigationStack(path: $path) {
-            List(decks) { deck in
+            List(sync.entries + decks) { deck in
                 NavigationLink(value: deck) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(deck.title).font(.headline)
-                        if let totals = counts[deck.exportID] {
+                        if let totals = deck.scope.flatMap({ sync.counts[$0] }) ?? counts[deck.exportID] {
                             CounterRow(counts: totals)
                         }
                     }
                 }
             }
             .overlay {
-                if decks.isEmpty {
+                if decks.isEmpty && sync.entries.isEmpty {
                     ContentUnavailableView {
                         Label("No practice decks", systemImage: "rectangle.stack")
                     } description: {
-                        Text("In donkie on your Mac, open a deck and choose Export for iPhone.")
+                        Text(sync.credentials == nil ? "Pair with your Mac to download decks and sync your practice." : sync.status)
                     } actions: {
+                        if sync.credentials == nil { Button("Pair with Mac") { pairing=true }.buttonStyle(.borderedProminent) }
                         Button("Open deck…") { importing = true }.buttonStyle(.borderedProminent)
                     }
                 }
             }
             .navigationTitle("Practice decks")
             .toolbar {
+                if sync.credentials == nil {
+                    Button { pairing=true } label: { Label("Pair with Mac", systemImage:"link") }
+                } else {
+                    Button { Task { await sync.sync() } } label: { Label("Sync now",systemImage:"arrow.triangle.2.circlepath") }.disabled(sync.busy)
+                }
                 Button { importing = true } label: { Label("Open deck", systemImage: "plus") }
             }
-            .navigationDestination(for: DeckEntry.self) { entry in SessionView(entry: entry) }
+            .navigationDestination(for: DeckEntry.self) { entry in
+                if entry.scope != nil { SyncedSessionView(entry:entry,sync:sync) }
+                else { SessionView(entry: entry) }
+            }
+            .safeAreaInset(edge:.bottom) {
+                if sync.credentials != nil && !sync.status.isEmpty { Text(sync.status).font(.footnote).foregroundStyle(.secondary) }
+            }
+            .sheet(isPresented:$pairing) { PairView(sync:sync) }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active {
@@ -81,6 +105,16 @@ struct LibraryView: View {
             if newPath.isEmpty {
                 do { try refresh() } catch { self.error = error.localizedDescription }
             }
+        }
+        .onChange(of:sync.catalogChange) { _,_ in
+            do { try refresh() } catch { self.error=error.localizedDescription }
+        }
+        .task(id:scenePhase) {
+            guard scenePhase == .active else { return }
+            repeat {
+                await sync.sync()
+                try? await Task.sleep(for:.seconds(15))
+            } while !Task.isCancelled
         }
         .onOpenURL(perform: open)
         .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(exportedAs: "com.ahmedelamin.ankipractice.deck")]) { result in

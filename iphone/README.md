@@ -1,10 +1,12 @@
 # donkie for iPhone
 
-Open a deck in the Mac fork and choose **Export for iPhone**. Transfer the resulting `.ankipractice` file through Files or AirDrop and open it in **donkie**. Each export includes a snapshot of the selected deck and its subdecks, with rendered cards and local media. The phone stores the imported deck and its progress locally.
+On the Mac, choose **Tools → Pair iPhone with donkie**. On the iPhone, tap **Pair with Mac** and enter the code within ten minutes. Keep the phone app open for the initial library download. After that, the phone can practice offline and send its progress the next time the app is open and connected.
 
-**Show answer** reveals the card. **Wrong** saves it for the next pass. **Right** removes it from the session. Leaving a deck or closing the app saves your place. After completing a deck, **Practice again** starts a new first pass. Export a fresh copy after editing cards on the Mac. Each export has its own progress.
+Create and edit decks on the Mac. The Mac publishes active cards, subdecks and their local media to the paired library. Both devices exchange practice progress automatically while open. To sync immediately, choose **Tools → Sync donkie now** on the Mac or tap **Sync now** on the iPhone.
 
-The Mac fork uses the normal **Study Now** button. It includes active cards regardless of due date or daily limit and saves practice progress beside the collection in a separate SQLite file. On both devices, new cards appear first and each later pass contains only the previous pass’s misses.
+**New** counts unseen cards, **Learning** counts cards seen and still in progress, and **Done** counts cards marked correct. **Wrong** moves a card to the next pass. **Right** completes it for this session. You finish the whole first pass before any misses return. Starting the deck again after completion resets its counts on both devices.
+
+You can also use **Export for iPhone** to transfer an offline snapshot through Files or AirDrop. When you pair later, donkie can carry over an imported deck’s progress if its name, card order and rendered cards still match the Mac deck. Other snapshots remain available for separate offline practice.
 
 ## Build and test
 

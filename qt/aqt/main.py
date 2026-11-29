@@ -562,6 +562,11 @@ class AnkiQt(QMainWindow):
             )
 
         refresh_reviewer_on_day_rollover_change()
+        from aqt.practice_sync import PracticeSync
+
+        if not hasattr(self, "practice_sync"):
+            self.practice_sync = PracticeSync(self)
+        self.practice_sync.start()
         gui_hooks.profile_did_open()
         self.maybe_auto_sync_on_open_close(_onsuccess)
 
@@ -705,6 +710,8 @@ class AnkiQt(QMainWindow):
         self.closeAllWindows(before_sync)
 
     def _unloadCollection(self) -> None:
+        if hasattr(self, "practice_sync"):
+            self.practice_sync.stop()
         if not self.col:
             return
 
@@ -1088,6 +1095,10 @@ title="{}" {}>{}</button>""".format(
     ##########################################################################
 
     def on_sync_button_clicked(self) -> None:
+        if hasattr(self, "practice_sync") and self.practice_sync.config:
+            self.practice_sync.tick(True)
+            if not self.pm.sync_auth():
+                return
         if self.media_syncer.is_syncing():
             self.media_syncer.show_sync_log()
         else:

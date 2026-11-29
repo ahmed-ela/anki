@@ -12,7 +12,8 @@ struct DeckEntry: Identifiable, Hashable {
     let title: String
     let exportID: UUID
     let count: Int
-    var id: URL { url }
+    var scope: Int64? = nil
+    var id: String { url.absoluteString + (scope.map { "#"+String($0) } ?? "") }
 }
 
 final class Deck {
@@ -90,6 +91,7 @@ struct PracticeCounts {
     let new: Int
     let learning: Int
     let done: Int
+    var total: Int { new + learning + done }
 }
 
 /// Positions are assigned by the desktop exporter in first-pass order.

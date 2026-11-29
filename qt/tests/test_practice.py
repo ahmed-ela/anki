@@ -107,3 +107,39 @@ def test_old_checkpoint_recovers_misses_and_correct_answers(
     assert overview_counts(col) == (1, 1, 1)
     with closing(PracticeSession(col, deck)) as session:
         assert session.current() == (c, 1)
+
+
+def test_sync_callback_refreshes_browser_after_remote_progress(
+    collection: Collection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import Future
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from aqt import practice_sync
+
+    def run(task, callback, **kwargs):
+        result = Future()
+        result.set_result(task())
+        callback(result)
+
+    browser = Mock()
+    window = SimpleNamespace(
+        col=collection,
+        state="deckBrowser",
+        deckBrowser=browser,
+        taskman=SimpleNamespace(run_in_background=run),
+    )
+    manager = practice_sync.PracticeSync.__new__(practice_sync.PracticeSync)
+    manager.mw = window
+    manager.folder = Path(collection.path).parent
+    manager.active = True
+    manager.busy = False
+    manager.config = {"library": "test"}
+    manager.last_catalog = 0
+    monkeypatch.setattr(practice_sync, "exchange", lambda *args: True)
+    monkeypatch.setattr(practice_sync, "prepare", lambda *args: None)
+    manager.tick()
+    browser.refresh.assert_called_once_with()
+    assert not manager.busy
+    assert manager.message == "Up to date"

@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote, unquote, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from bs4 import BeautifulSoup
 
@@ -55,7 +55,14 @@ def portable_side(card: Card, front: bool) -> str:
     return re.sub(r"\[\[type:(.+?)\]\]", typed, markup)
 
 
+def _parents(name: str) -> list[str]:
+    parts = name.split("::")
+    return ["::".join(parts[: i + 1]) for i in range(len(parts))]
+
+
 def media_names(markup: str) -> set[str]:
+    if not re.search(r"(?:src|href|poster|data)\s*=|url\s*\(", markup, re.IGNORECASE):
+        return set()
     soup = BeautifulSoup(markup, "html.parser")
     urls = set(CSS_URL.findall(markup))
     for element in soup.find_all(True):
@@ -72,7 +79,13 @@ def media_names(markup: str) -> set[str]:
     }
 
 
-def export_practice_deck(col: Collection, deck: DeckId, destination: Path) -> None:
+def export_practice_deck(
+    col: Collection,
+    deck: DeckId | None,
+    destination: Path,
+    *,
+    library: UUID | None = None,
+) -> None:
     media = Path(col.media.dir())
     with TemporaryDirectory(dir=destination.parent) as staging:
         path = Path(staging) / "deck.sqlite"
@@ -85,13 +98,42 @@ def export_practice_deck(col: Collection, deck: DeckId, destination: Path) -> No
                                     question TEXT NOT NULL, answer TEXT NOT NULL);
                 CREATE TABLE media (name TEXT PRIMARY KEY, data BLOB NOT NULL);
             """)
-            db.execute(
-                "INSERT INTO deck VALUES (?, ?)", (col.decks.name(deck), str(uuid4()))
-            )
+            if deck is None:
+                assert library is not None
+                db.execute("INSERT INTO deck VALUES (?,?)", ("donkie", str(library)))
+                db.executescript("""CREATE TABLE decks(id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+                    CREATE TABLE members(deck INTEGER, position INTEGER, card INTEGER,
+                        PRIMARY KEY(deck,position)) WITHOUT ROWID;
+                    CREATE INDEX member_card ON members(deck,card);""")
+                names = {d.name: d.id for d in col.decks.all_names_and_ids()}
+                db.executemany(
+                    "INSERT INTO decks VALUES (?,?)",
+                    ((did, name) for name, did in names.items()),
+                )
+                scopes = {
+                    did: {names[prefix] for prefix in _parents(name) if prefix in names}
+                    for name, did in names.items()
+                }
+                rows = col.db.all("""SELECT id,did,odid FROM cards WHERE queue>=0
+                    ORDER BY (type=0) DESC, CASE WHEN type=0 THEN due END, id""")
+            else:
+                db.execute(
+                    "INSERT INTO deck VALUES (?, ?)",
+                    (col.decks.name(deck), str(uuid4())),
+                )
+                rows = [(cid, 0, 0) for cid in practice_cards(col, deck)]
             has_math = False
             has_occlusions = False
             resources = set()
-            for pos, cid in enumerate(practice_cards(col, deck)):
+            for pos, (cid, did, odid) in enumerate(rows):
+                if deck is None:
+                    db.executemany(
+                        "INSERT INTO members VALUES (?,?,?)",
+                        (
+                            (scope, pos, cid)
+                            for scope in scopes[did] | scopes.get(odid, set())
+                        ),
+                    )
                 card = col.get_card(cid)
                 question, answer = portable_side(card, True), portable_side(card, False)
                 db.execute(

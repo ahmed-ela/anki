@@ -8,8 +8,10 @@
 
 /* Begin PBXBuildFile section */
 		3A7BD8EBE7279A62A72303E6 /* Deck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34C7E99D7B6F43A2D694867A /* Deck.swift */; };
+		41348C21FC82F62CE1CAB718 /* SyncStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F35B952A0974AE3A1A91383 /* SyncStore.swift */; };
 		86C0D88E53B40BEA567E7019 /* CardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F5A3489D0032F50839704F4 /* CardView.swift */; };
 		881F0CEE31FA8043AD3C23B7 /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 778DA7FFA30402998569FDE7 /* libsqlite3.tbd */; };
+		BB015C4381160AB7035450E6 /* SyncViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C4888B1B3D53224CDBAFC1B /* SyncViews.swift */; };
 		C8F6454CC2167EE7EBA23255 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 611FAF42F933889BE2616832 /* Assets.xcassets */; };
 		DC8396A5989BD6BDD6806775 /* PracticeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6626D3FD604C06DDD14D2B0A /* PracticeUITests.swift */; };
 		FFDD7FA537C4BCA8BA6CF21A /* PracticeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1F90DE443B3F83A3CCDB844 /* PracticeApp.swift */; };
@@ -26,9 +28,11 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		1F35B952A0974AE3A1A91383 /* SyncStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncStore.swift; sourceTree = "<group>"; };
 		22026B4F08D5E101679EDF01 /* AnkiPractice.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = AnkiPractice.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		3440FCA81CED945A22186383 /* PracticeUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = PracticeUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		34C7E99D7B6F43A2D694867A /* Deck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Deck.swift; sourceTree = "<group>"; };
+		5C4888B1B3D53224CDBAFC1B /* SyncViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncViews.swift; sourceTree = "<group>"; };
 		611FAF42F933889BE2616832 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		6626D3FD604C06DDD14D2B0A /* PracticeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PracticeUITests.swift; sourceTree = "<group>"; };
 		778DA7FFA30402998569FDE7 /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
@@ -90,6 +94,8 @@
 				7F5A3489D0032F50839704F4 /* CardView.swift */,
 				34C7E99D7B6F43A2D694867A /* Deck.swift */,
 				E1F90DE443B3F83A3CCDB844 /* PracticeApp.swift */,
+				1F35B952A0974AE3A1A91383 /* SyncStore.swift */,
+				5C4888B1B3D53224CDBAFC1B /* SyncViews.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -187,6 +193,8 @@
 				86C0D88E53B40BEA567E7019 /* CardView.swift in Sources */,
 				3A7BD8EBE7279A62A72303E6 /* Deck.swift in Sources */,
 				FFDD7FA537C4BCA8BA6CF21A /* PracticeApp.swift in Sources */,
+				41348C21FC82F62CE1CAB718 /* SyncStore.swift in Sources */,
+				BB015C4381160AB7035450E6 /* SyncViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -243,7 +251,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -357,7 +365,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

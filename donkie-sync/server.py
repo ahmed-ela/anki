@@ -1,0 +1,315 @@
+"""Single-user-per-library sync API. Run behind an HTTPS terminator."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import tempfile
+import threading
+import time
+import uuid
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(os.environ.get("DONKIE_DATA", "/data"))
+MAX_PACKAGE = 3 * 1024**3
+PAGE = 1000
+upload_lock = threading.Lock()
+
+
+def db_open():
+    db = sqlite3.connect(ROOT / "sync.sqlite", timeout=20)
+    db.execute("PRAGMA foreign_keys=ON")
+    return db
+
+
+def initialize():
+    ROOT.mkdir(parents=True, exist_ok=True)
+    with closing(db_open()) as db, db:
+        db.executescript("""
+        PRAGMA journal_mode=WAL;
+        CREATE TABLE IF NOT EXISTS libraries(id TEXT PRIMARY KEY, package TEXT, size INTEGER, clock INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS devices(hash TEXT PRIMARY KEY, library TEXT NOT NULL REFERENCES libraries(id), owner INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS pairs(hash TEXT PRIMARY KEY, library TEXT NOT NULL REFERENCES libraries(id), expires INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS states(library TEXT NOT NULL, card INTEGER NOT NULL, epoch INTEGER NOT NULL, stage INTEGER NOT NULL, round INTEGER NOT NULL, rev INTEGER NOT NULL, PRIMARY KEY(library,card));
+        CREATE INDEX IF NOT EXISTS changes ON states(library,rev);
+        """)
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def device(db, library, owner):
+    token = secrets.token_urlsafe(40)
+    db.execute("INSERT INTO devices VALUES(?,?,?)", (digest(token), library, owner))
+    return token
+
+
+class Problem(Exception):
+    def __init__(self, status, message):
+        self.status = status
+        super().__init__(message)
+
+
+def reconcile(db, library, body):
+    rows = body.get("rows")
+    cursor = body.get("cursor")
+    if (
+        type(cursor) is not int
+        or not 0 <= cursor < 2**63
+        or not isinstance(rows, list)
+        or len(rows) > PAGE
+    ):
+        raise Problem(400, "Invalid progress page")
+    db.execute("BEGIN IMMEDIATE")
+    (clock,) = db.execute(
+        "SELECT clock FROM libraries WHERE id=?", (library,)
+    ).fetchone()
+    if cursor > clock:
+        raise Problem(409, "Progress cursor belongs to another library")
+    for row in rows:
+        if (
+            not isinstance(row, list)
+            or len(row) != 4
+            or any(type(n) is not int for n in row)
+        ):
+            raise Problem(400, "Invalid card state")
+        card, epoch, stage, round_no = row
+        if not (
+            0 < card < 2**63
+            and 0 <= epoch < 2**53
+            and 0 <= stage <= 2
+            and 1 <= round_no < 2**31
+        ):
+            raise Problem(400, "Invalid card state")
+        old = db.execute(
+            "SELECT epoch, stage, round FROM states WHERE library=? AND card=?",
+            (library, card),
+        ).fetchone()
+        if old and old[0] > epoch:
+            continue
+        if old and old[0] == epoch:
+            stage, round_no = max(stage, old[1]), max(round_no, old[2])
+        if old == (epoch, stage, round_no):
+            continue
+        clock += 1
+        db.execute(
+            "INSERT OR REPLACE INTO states VALUES(?,?,?,?,?,?)",
+            (library, card, epoch, stage, round_no, clock),
+        )
+    db.execute("UPDATE libraries SET clock=? WHERE id=?", (clock, library))
+    results = db.execute(
+        "SELECT rev,card,epoch,stage,round FROM states WHERE library=? AND rev>? ORDER BY rev LIMIT ?",
+        (library, cursor, PAGE),
+    ).fetchall()
+    next_cursor = results[-1][0] if results else clock
+    return {
+        "rows": [r[1:] for r in results],
+        "cursor": next_cursor,
+        "more": next_cursor < clock,
+    }
+
+
+class API(BaseHTTPRequestHandler):
+    # Never log access credentials, pairing codes or library data.
+    def log_message(self, fmt, *args):
+        pass
+
+    def reply(self, obj, status=200):
+        raw = json.dumps(obj, separators=(",", ":")).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def length(self, maximum):
+        try:
+            size = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            raise Problem(411, "Content-Length required") from None
+        if not 0 <= size <= maximum:
+            raise Problem(413, "Request too large")
+        return size
+
+    def body(self):
+        try:
+            obj = json.loads(self.rfile.read(self.length(256 * 1024)))
+        except (ValueError, UnicodeError):
+            raise Problem(400, "Invalid JSON") from None
+        if not isinstance(obj, dict):
+            raise Problem(400, "Invalid JSON")
+        return obj
+
+    def dispatch(self):
+        self.connection.settimeout(90)
+        try:
+            with closing(db_open()) as db:
+                if self.command == "GET" and self.path == "/health":
+                    self.reply({"ok": True})
+                    return
+                if self.command == "POST" and self.path == "/v1/connect":
+                    code = self.body().get("code", "")
+                    if not isinstance(code, str) or not re.fullmatch(
+                        "[A-Z2-9]{12}", code
+                    ):
+                        raise Problem(403, "Invalid or expired pairing code")
+                    with db:
+                        db.execute("BEGIN IMMEDIATE")
+                        pair = db.execute(
+                            "DELETE FROM pairs WHERE hash=? AND expires>? RETURNING library",
+                            (digest(code), time.time()),
+                        ).fetchone()
+                        if not pair:
+                            raise Problem(403, "Invalid or expired pairing code")
+                        result = {
+                            "library": pair[0],
+                            "token": device(db, pair[0], False),
+                        }
+                    self.reply(result)
+                    return
+                auth = self.headers.get("Authorization", "")
+                ident = (
+                    db.execute(
+                        "SELECT library, owner FROM devices WHERE hash=?",
+                        (digest(auth[7:]),),
+                    ).fetchone()
+                    if auth.startswith("Bearer ")
+                    else None
+                )
+                if not ident:
+                    raise Problem(401, "Pair this device to sync")
+                library, owner = ident
+                if self.command == "GET" and self.path in (
+                    "/v1/catalog",
+                    "/v1/package",
+                ):
+                    sha, size = db.execute(
+                        "SELECT package,size FROM libraries WHERE id=?", (library,)
+                    ).fetchone()
+                    if self.path == "/v1/catalog":
+                        self.reply(
+                            {
+                                "library": library,
+                                "revision": sha or "",
+                                "size": size or 0,
+                            }
+                        )
+                    elif sha:
+                        # Open before sending headers so concurrent uploads always yield one complete version.
+                        with (ROOT / library / sha).open("rb") as f:
+                            self.send_response(200)
+                            self.send_header("Content-Type", "application/octet-stream")
+                            self.send_header("Content-Encoding", "gzip")
+                            self.send_header("ETag", '"' + sha + '"')
+                            self.send_header("Cache-Control", "private, no-store")
+                            self.send_header(
+                                "Content-Length", str(os.fstat(f.fileno()).st_size)
+                            )
+                            self.end_headers()
+                            shutil.copyfileobj(f, self.wfile, 256 * 1024)
+                    else:
+                        raise Problem(404, "Sync your Mac first")
+                elif self.command == "POST" and self.path == "/v1/progress":
+                    with db:
+                        result = reconcile(db, library, self.body())
+                    self.reply(result)
+                elif self.command == "POST" and self.path == "/v1/pair" and owner:
+                    code = "".join(
+                        secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
+                        for _ in range(12)
+                    )
+                    with db:
+                        db.execute(
+                            "DELETE FROM pairs WHERE expires<? OR library=?",
+                            (time.time(), library),
+                        )
+                        db.execute(
+                            "INSERT INTO pairs VALUES(?,?,?)",
+                            (digest(code), library, time.time() + 600),
+                        )
+                    self.reply({"code": code})
+                elif self.command == "PUT" and self.path == "/v1/package" and owner:
+                    self.upload(db, library)
+                else:
+                    raise Problem(404, "Unknown operation")
+        except Problem as exc:
+            self.reply({"error": str(exc)}, exc.status)
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            return
+        except (sqlite3.Error, OSError):
+            self.reply({"error": "Storage temporarily unavailable"}, 503)
+
+    def upload(self, db, library):
+        size = self.length(MAX_PACKAGE)
+        sha = self.headers.get("X-Package-SHA256", "")
+        if not re.fullmatch("[a-f0-9]{64}", sha):
+            raise Problem(400, "Missing package digest")
+        with upload_lock:
+            folder = ROOT / library
+            folder.mkdir(exist_ok=True)
+            (old,) = db.execute(
+                "SELECT package FROM libraries WHERE id=?", (library,)
+            ).fetchone()
+            if self.headers.get("If-Match") != (old or "") and old != sha:
+                raise Problem(409, "Library changed. Sync again.")
+            if shutil.disk_usage(folder).free < size + 512 * 1024**2:
+                raise Problem(507, "Insufficient storage")
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
+                tmp = Path(f.name)
+            try:
+                hash_ = hashlib.sha256()
+                remaining = size
+                with tmp.open("wb") as f:
+                    while remaining:
+                        chunk = self.rfile.read(min(remaining, 256 * 1024))
+                        if not chunk:
+                            raise Problem(400, "Incomplete upload")
+                        f.write(chunk)
+                        hash_.update(chunk)
+                        remaining -= len(chunk)
+                    f.flush()
+                    os.fsync(f.fileno())
+                if not hmac.compare_digest(hash_.hexdigest(), sha):
+                    raise Problem(400, "Corrupt upload")
+                tmp.replace(folder / sha)
+                with db:
+                    db.execute(
+                        "UPDATE libraries SET package=?,size=? WHERE id=?",
+                        (sha, size, library),
+                    )
+                # Retain the preceding revision during in-flight reads.
+                for other in folder.iterdir():
+                    if other.name not in (sha, old) and re.fullmatch(
+                        "[a-f0-9]{64}", other.name
+                    ):
+                        other.unlink(missing_ok=True)
+            finally:
+                tmp.unlink(missing_ok=True)
+        self.reply({"revision": sha})
+
+    do_GET = do_POST = do_PUT = dispatch
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--create-library", action="store_true")
+    args = parser.parse_args()
+    initialize()
+    if args.create_library:
+        with closing(db_open()) as db, db:
+            library = str(uuid.uuid4())
+            db.execute("INSERT INTO libraries(id) VALUES(?)", (library,))
+            print(json.dumps({"library": library, "token": device(db, library, True)}))
+    else:
+        ThreadingHTTPServer(("127.0.0.1", 8787), API).serve_forever()

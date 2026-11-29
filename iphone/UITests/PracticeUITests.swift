@@ -48,6 +48,31 @@ final class PracticeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Card 1 of 3"].exists)
     }
 
+    func testLivePairedLibraryResumesDesktopPass() throws {
+        guard let code = ProcessInfo.processInfo.environment["DONKIE_TEST_PAIR_CODE"], !code.isEmpty else { throw XCTSkip("Requires an isolated paired sync server fixture.") }
+        let app = XCUIApplication()
+        app.launch()
+        if app.navigationBars.buttons["Pair with Mac"].exists {
+            app.navigationBars.buttons["Pair with Mac"].tap()
+            let field = app.textFields["Code from your Mac"]
+            field.tap()
+            field.typeText(code)
+            app.buttons["Pair"].tap()
+        }
+        let deck = app.buttons.containing(.staticText, identifier: "Sync verification").firstMatch
+        XCTAssertTrue(deck.waitForExistence(timeout: 60), app.debugDescription)
+        deck.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Sync card 3"].waitForExistence(timeout: 12), app.debugDescription)
+        app.buttons["Show answer"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Sync answer 3"].waitForExistence(timeout: 8))
+        app.buttons["Right"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Sync card 2"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Pass 2"].exists)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars.buttons["Sync now"].tap()
+        XCTAssertTrue(app.staticTexts["Up to date"].waitForExistence(timeout: 15))
+    }
+
     private func makeDeck() throws -> URL {
         let id = UUID().uuidString
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(id + ".ankipractice")
