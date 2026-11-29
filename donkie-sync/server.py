@@ -17,10 +17,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import google_login
+import incremental
 
 ROOT = Path(os.environ.get("DONKIE_DATA", "/data"))
 MAX_PACKAGE = 3 * 1024**3
-MAX_STORAGE = int(os.environ.get("DONKIE_MAX_STORAGE_BYTES", 12 * 1024**3))
+MAX_STORAGE = int(os.environ.get("DONKIE_MAX_STORAGE_BYTES", str(12 * 1024**3)))
 PAGE = 1000
 upload_lock = threading.Lock()
 
@@ -177,6 +178,8 @@ class API(BaseHTTPRequestHandler):
                 if not ident:
                     raise Problem(401, "Sign in with Google to sync")
                 library, owner = ident
+                if incremental.serve(self, db, ROOT, library, owner, MAX_STORAGE):
+                    return
                 if self.command == "POST" and self.path == "/v1/auth/logout":
                     with db:
                         db.execute(
@@ -189,6 +192,20 @@ class API(BaseHTTPRequestHandler):
                     "/v1/package",
                     "/v1/desktop",
                 ):
+                    if (
+                        self.headers.get("X-Donkie-Sync") != "2"
+                        and (ROOT / library / "content.sqlite").is_file()
+                    ):
+                        with closing(
+                            incremental.connection(ROOT / library / "content.sqlite")
+                        ) as view:
+                            if (
+                                view.execute("SELECT seq FROM version").fetchone()[0]
+                                > 0
+                            ):
+                                raise Problem(
+                                    426, "Update donkie to receive card edits."
+                                )
                     sha, size = db.execute(
                         "SELECT package,size FROM libraries WHERE id=?", (library,)
                     ).fetchone()
@@ -203,6 +220,7 @@ class API(BaseHTTPRequestHandler):
                     if self.path == "/v1/catalog":
                         self.reply(
                             {
+                                "incremental": 2,
                                 "library": library,
                                 "revision": sha or "",
                                 "size": size or 0,
@@ -245,6 +263,12 @@ class API(BaseHTTPRequestHandler):
                 elif self.command == "POST" and self.path == "/v1/progress":
                     with db:
                         result = reconcile(db, library, self.body())
+                    content = ROOT / library / "content.sqlite"
+                    if self.headers.get("X-Donkie-Sync") == "2" and content.is_file():
+                        with closing(incremental.connection(content)) as view:
+                            result["content_seq"] = view.execute(
+                                "SELECT seq FROM version"
+                            ).fetchone()[0]
                     self.reply(result)
                 elif (
                     self.command == "PUT"
@@ -254,7 +278,7 @@ class API(BaseHTTPRequestHandler):
                     self.upload(db, library)
                 else:
                     raise Problem(404, "Unknown operation")
-        except (Problem, google_login.LoginError) as exc:
+        except (Problem, google_login.LoginError, incremental.ContentError) as exc:
             self.reply({"error": str(exc)}, exc.status)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             return
@@ -281,6 +305,13 @@ class API(BaseHTTPRequestHandler):
                 native and sha == desktop
             ):
                 raise Problem(409, "The editable library changed. Sync again.")
+            content = folder / "content.sqlite"
+            if content.is_file():
+                with closing(incremental.connection(content)) as view:
+                    if view.execute("SELECT seq FROM version").fetchone()[0] > 0:
+                        raise Problem(
+                            409, "Update donkie to publish incremental edits."
+                        )
             if native and not old:
                 raise Problem(409, "Publish the practice library first.")
             if self.headers.get("If-Match") != (old or "") and (native or old != sha):

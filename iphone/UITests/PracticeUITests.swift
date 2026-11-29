@@ -93,6 +93,40 @@ final class PracticeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts[email].waitForExistence(timeout: 10) || app.buttons[email].exists, app.debugDescription)
     }
 
+    func testFirstCloudCardAppears() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let run=env["DONKIE_TIMING_RUN"],let name=env["DONKIE_TIMING_DECK"] else {throw XCTSkip("Requires a signed-in simulator and a known nonempty deck.")}
+        let app=XCUIApplication()
+        app.launchEnvironment["DONKIE_TIMING_RUN"]=run
+        app.launchEnvironment["DONKIE_TEST_OFFLINE"]=env["DONKIE_TEST_OFFLINE"]
+        app.launch()
+        let deck=app.buttons.containing(.staticText,identifier:name).firstMatch
+        if env["DONKIE_TIMING_SEARCH"]=="1" {
+            let search=app.searchFields.firstMatch
+            if !search.isHittable {app.swipeDown()}
+            search.tap();search.typeText(name)
+        }
+        XCTAssertTrue(deck.waitForExistence(timeout:45))
+        deck.tap()
+        XCTAssertTrue(app.buttons["Show answer"].waitForExistence(timeout:15))
+        XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout:10))
+        Thread.sleep(forTimeInterval:2)
+    }
+
+    func testMacEditReachesPreviouslyCachedDeck() throws {
+        guard ProcessInfo.processInfo.environment["DONKIE_TEST_LIVE_EDIT"]=="1" else {throw XCTSkip("Requires the isolated sync verification deck and a published edit.")}
+        let app=XCUIApplication()
+        app.launch()
+        let deck=app.buttons.containing(.staticText,identifier:"Sync verification").firstMatch
+        XCTAssertTrue(deck.waitForExistence(timeout:15))
+        if app.buttons["Sync now"].isEnabled {app.buttons["Sync now"].tap()}
+        XCTAssertTrue(app.staticTexts["Up to date"].waitForExistence(timeout:15))
+        deck.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Incremental update verified"].waitForExistence(timeout:15))
+        app.buttons["Show answer"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Updated without a collection download"].waitForExistence(timeout:8))
+    }
+
     private func makeDeck() throws -> URL {
         let id = UUID().uuidString
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(id + ".ankipractice")

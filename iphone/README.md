@@ -1,6 +1,6 @@
 # donkie for iPhone
 
-On the Mac, choose **Tools → Sign in with Google**. On the iPhone, tap **Sign in with Google**, choose the same account, then tap **Return to donkie**. Keep the phone app open for the initial library download. After that, the phone can practice offline and send its progress the next time the app is open and connected.
+On the Mac, choose **Tools → Sign in with Google**. On the iPhone, tap **Sign in with Google**, choose the same account, then tap **Return to donkie**. Open a deck as soon as its name appears. donkie fetches the first cards and the media needed to show them, then caches the rest of that deck while the app is open. To prepare every deck for offline study, choose **Account → Download all decks for offline study** and wait for **All decks available offline**.
 
 Create and edit decks on the Mac. The Mac publishes active cards, subdecks and their local media to the account’s library. Both devices exchange practice progress automatically while open. To sync immediately, choose **Tools → Sync donkie now** on the Mac or tap **Sync now** on the iPhone.
 

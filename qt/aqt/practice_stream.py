@@ -1,0 +1,300 @@
+# Copyright: Ankitects Pty Ltd and contributors
+# License: GNU AGPL, version 3 or later; http://www.gnu.org/licenses/agpl.html
+"""Study a cloud deck during the first editable restore on a fresh Mac."""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import mimetypes
+import secrets
+import sqlite3
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+from urllib.parse import unquote, urlsplit
+
+from aqt.practice_delta import api
+from aqt.practice_sync import exchange
+from aqt.qt import (
+    QDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QPushButton,
+    Qt,
+    QUrl,
+    QVBoxLayout,
+    QWebEnginePage,
+    QWebEngineProfile,
+    QWebEngineView,
+)
+
+
+class Reader(QDialog):
+    def __init__(self, manager, path):
+        super().__init__(manager.mw)
+        self.manager = manager
+        self.config = manager.config.copy()
+        self.dbpath = path
+        self.alive = True
+        self.serial = 0
+        self.did = None
+        self.current = None
+        self.rows = {}
+        self.members = []
+        self.checkpoint = {}
+        self.setWindowTitle("donkie — Cloud decks")
+        self.resize(720, 620)
+        self.layout_ = QVBoxLayout(self)
+        self.label = QLabel("Opening cloud decks…")
+        self.layout_.addWidget(self.label)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Find a deck")
+        self.layout_.addWidget(self.search)
+        self.listing = QListWidget()
+        self.layout_.addWidget(self.listing)
+        self.profile = QWebEngineProfile(self)
+        self.web = QWebEngineView(self)
+        self.web.setPage(QWebEnginePage(self.profile, self.web))
+        self.layout_.addWidget(self.web)
+        row = QHBoxLayout()
+        self.layout_.addLayout(row)
+        self.controls = {}
+        for name, fn in (
+            ("Decks", self.index),
+            ("Show answer", self.reveal),
+            ("Wrong", lambda: self.grade(False)),
+            ("Right", lambda: self.grade(True)),
+        ):
+            button = QPushButton(name)
+            row.addWidget(button)
+            button.clicked.connect(fn)
+            self.controls[name] = button
+        self.search.textChanged.connect(self.filter)
+        self.listing.itemClicked.connect(self.select)
+        self.finished.connect(self.stop)
+        self.start_media()
+        self.index()
+
+    def start_media(self):
+        # The web view receives only this ephemeral read-only resource origin.
+        token = secrets.token_urlsafe(32)
+        cfg = self.config
+        import tempfile
+
+        self.asset_cache = tempfile.TemporaryDirectory(
+            dir=self.dbpath.parent / "donkie-cache"
+        )
+        cache = Path(self.asset_cache.name)
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(handler):
+                path = unquote(urlsplit(handler.path).path)
+                prefix = "/" + token + "/"
+                if not path.startswith(prefix):
+                    handler.send_error(404)
+                    return
+                name = path[len(prefix) :]
+                if not name or ".." in name.split("/") or name.startswith("/"):
+                    handler.send_error(404)
+                    return
+                file = (
+                    cache
+                    / hashlib.sha256(
+                        (str(cfg["library"]) + token + name).encode()
+                    ).hexdigest()
+                )
+                try:
+                    if file.exists():
+                        data = file.read_bytes()
+                    else:
+                        data = api(cfg, "/v2/media", {"name": name}, binary=True)
+                        file.write_bytes(data)
+                    handler.send_response(200)
+                    handler.send_header(
+                        "Content-Type",
+                        mimetypes.guess_type(name)[0] or "application/octet-stream",
+                    )
+                    handler.send_header("Content-Length", str(len(data)))
+                    handler.end_headers()
+                    handler.wfile.write(data)
+                except (OSError, ValueError):
+                    handler.send_error(404)
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.origin = f"http://127.0.0.1:{self.http.server_port}/{token}/"
+        Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def stop(self, *args):
+        self.alive = False
+
+        def close_resources():
+            self.http.shutdown()
+            self.http.server_close()
+            self.asset_cache.cleanup()
+
+        Thread(target=close_resources, daemon=True).start()
+
+    def later(self, work, done):
+        seq = self.serial
+
+        def finished(f):
+            if (
+                not self.alive
+                or self.serial != seq
+                or self.manager.config.get("library") != self.config.get("library")
+            ):
+                return
+            try:
+                done(f.result())
+            except Exception as exc:
+                self.label.setText(str(exc))
+
+        self.manager.mw.taskman.run_in_background(work, finished, uses_collection=False)
+
+    def buttons(self, *visible):
+        for name, b in self.controls.items():
+            b.setVisible(name in visible)
+
+    def index(self):
+        self.serial += 1
+        self.did = None
+        self.current = None
+        self.label.setText("Choose a deck")
+        self.web.hide()
+        self.search.show()
+        self.listing.show()
+        self.buttons()
+
+        def ready(result):
+            self.decks = sorted(result["decks"], key=lambda d: d[1].casefold())
+            self.filter(self.search.text())
+
+        self.later(lambda: api(self.config, "/v2/index"), ready)
+
+    def filter(self, text):
+        self.listing.clear()
+        for did, name, _, total, learning, done in getattr(self, "decks", []):
+            if text.casefold() in name.casefold():
+                self.listing.addItem(
+                    f"{name}   {total - learning - done} / {learning} / {done}"
+                )
+                item = self.listing.item(self.listing.count() - 1)
+                item.setData(Qt.ItemDataRole.UserRole, did)
+
+    def select(self, item):
+        self.serial += 1
+        self.did = item.data(Qt.ItemDataRole.UserRole)
+        self.listing.hide()
+        self.search.hide()
+        self.web.show()
+        self.buttons("Decks")
+        self.label.setText("Opening deck…")
+        did = self.did
+
+        def ready(result):
+            self.members = [m[0] for m in result["members"]]
+            self.rows = {r[0]: r for r in result["cards"]}
+            with closing(sqlite3.connect(self.dbpath, timeout=20)) as db, db:
+                for cid, epoch, stage, rnd in result.get("states", []):
+                    db.execute(
+                        """INSERT INTO card_state VALUES(?,?,?,?,0) ON CONFLICT(card) DO UPDATE SET
+                        epoch=excluded.epoch,stage=CASE WHEN excluded.epoch>epoch THEN excluded.stage ELSE max(stage,excluded.stage) END,
+                        round=CASE WHEN excluded.epoch>epoch THEN excluded.round ELSE max(round,excluded.round) END
+                        WHERE excluded.epoch>=epoch""",
+                        (cid, epoch, stage, rnd),
+                    )
+            with closing(sqlite3.connect(self.dbpath)) as db:
+                self.checkpoint = {
+                    cid: (stage, rnd)
+                    for cid, stage, rnd in db.execute(
+                        "SELECT card,stage,round FROM card_state"
+                    )
+                }
+            self.advance()
+
+        self.later(lambda: api(self.config, "/v2/open", {"deck": did}), ready)
+
+    def advance(self):
+        pending = [
+            (self.checkpoint.get(cid, (0, 1))[1], rank, cid)
+            for rank, cid in enumerate(self.members)
+            if self.checkpoint.get(cid, (0, 1))[0] != 2
+        ]
+        if not pending:
+            self.current = None
+            self.web.setHtml("")
+            self.label.setText("Deck complete")
+            self.buttons("Decks")
+            return
+        rnd, _, cid = min(pending)
+        self.current = cid
+        self.buttons("Decks")
+        if cid not in self.rows:
+
+            def fetched(response):
+                self.rows.update({r[0]: r for r in response["cards"]})
+                if cid not in self.rows:
+                    raise ValueError("Card changed. Reopen this deck.")
+                self.advance()
+
+            self.later(lambda: api(self.config, "/v2/cards", {"ids": [cid]}), fetched)
+            return
+        if self.checkpoint.get(cid, (0, 1))[0] == 0:
+            with closing(sqlite3.connect(self.dbpath, timeout=20)) as db, db:
+                db.execute(
+                    "INSERT INTO card_state VALUES(?,0,1,1,1) ON CONFLICT(card) DO UPDATE SET stage=1,dirty=1 WHERE stage=0",
+                    (cid,),
+                )
+            self.checkpoint[cid] = (1, rnd)
+        counts = [0, 0, 0]
+        for card in self.members:
+            counts[self.checkpoint.get(card, (0, 1))[0]] += 1
+        self.label.setText(
+            f"Pass {rnd}     New {counts[0]}     Learning {counts[1]}     Done {counts[2]}"
+        )
+        self.display(False)
+        self.buttons("Decks", "Show answer")
+
+    def display(self, answer):
+        _, _, ordinal, q, a = self.rows[self.current]
+        markup = a if answer else q
+        scripts = ""
+        if r"\(" in markup or r"\[" in markup:
+            scripts = '<script src="_anki/js/mathjax.js"></script><script src="_anki/js/vendor/mathjax/tex-chtml-full.js"></script>'
+        if "anki.imageOcclusion" in markup or "anki.setupImageCloze" in markup:
+            scripts += '<script src="_anki/js/reviewer.js"></script>'
+        policy = "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; media-src 'self' data:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"
+        self.web.setHtml(
+            f'<meta http-equiv="Content-Security-Policy" content="{html.escape(policy, quote=True)}">{scripts}<body class="card card{ordinal + 1}"><main id="qa">{markup}</main></body>',
+            QUrl(self.origin),
+        )
+
+    def reveal(self):
+        if self.current is not None:
+            self.display(True)
+            self.buttons("Decks", "Wrong", "Right")
+
+    def grade(self, right):
+        if self.current is None:
+            return
+        cid = self.current
+        _, rnd = self.checkpoint[cid]
+        state = (2 if right else 1, rnd if right else rnd + 1)
+        with closing(sqlite3.connect(self.dbpath, timeout=20)) as db, db:
+            db.execute(
+                "UPDATE card_state SET stage=?,round=?,dirty=1 WHERE card=? AND round=? AND stage<2",
+                (*state, cid, rnd),
+            )
+            actual = db.execute(
+                "SELECT stage,round FROM card_state WHERE card=?", (cid,)
+            ).fetchone()
+        self.checkpoint[cid] = actual
+        self.advance()
+        self.later(lambda: exchange(self.dbpath, self.config), lambda _: None)

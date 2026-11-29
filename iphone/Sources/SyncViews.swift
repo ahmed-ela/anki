@@ -11,13 +11,24 @@ struct SyncedSessionView: View {
   @State private var html = ""
   @State private var ordinal = 0
   @State private var error = ""
+  @State private var waiting = true
+  @State private var requestID = UUID()
   @Environment(\.dismiss) private var dismiss
 
   private func load(reopen: Bool = false) throws {
     guard let store = sync.database, let scope = entry.scope else { return }
+    if store.incremental, try !store.ready(scope) || (store.next(scope)?.position ?? 0) < 0 {
+      startLoading()
+      return
+    }
+    waiting = false
     let reload = reopen || deck == nil || catalogVersion != sync.catalogChange
     if reload {
       deck = try Deck(entry.url)
+      deck?.fetchMedia = { [weak sync] name in
+        guard let sync else { throw CancellationError() }
+        return try await sync.asset(name, library: entry.exportID)
+      }
       catalogVersion = sync.catalogChange
     }
     let next = try store.next(scope)
@@ -31,6 +42,20 @@ struct SyncedSessionView: View {
     }
     card = next
     totals = try store.counts(scope)
+  }
+  private func startLoading() {
+    guard let scope = entry.scope else { return }
+    let id = UUID()
+    requestID = id
+    waiting = true
+    Task { @MainActor in
+      do {
+        try await sync.prepareDeck(scope)
+        guard requestID == id else { return }
+        try load(reopen: true)
+        sync.cacheForOffline(scope)
+      } catch { if requestID == id { self.error = error.localizedDescription } }
+    }
   }
   private func act(_ fn: () throws -> Void) {
     do { try fn() } catch { self.error = error.localizedDescription }
@@ -46,7 +71,11 @@ struct SyncedSessionView: View {
   var body: some View {
     VStack(spacing: 12) {
       CounterRow(counts: totals)
-      if let card, let deck {
+      if waiting {
+        Spacer()
+        ProgressView("Opening deck…")
+        Spacer()
+      } else if let card, let deck {
         Text("Pass \(card.round)").font(.subheadline.bold()).foregroundStyle(.secondary)
         CardView(deck: deck, html: html, ordinal: ordinal).id(ObjectIdentifier(deck))
         if showingAnswer {
@@ -93,9 +122,10 @@ struct SyncedSessionView: View {
     }
     .padding(.vertical, 8).controlSize(.large).buttonStyle(.borderedProminent)
     .navigationTitle(entry.title).navigationBarTitleDisplayMode(.inline)
-    .onAppear { act { try load(reopen: true) } }
+    .onAppear { startLoading() }
     .onChange(of: sync.change) { _, _ in act { try load() } }
     .onDisappear {
+      requestID = UUID()
       try? sync.refresh()
       sync.schedule()
     }

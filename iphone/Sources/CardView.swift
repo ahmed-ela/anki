@@ -6,20 +6,44 @@ import WebKit
 /// inside this view, separately from the native grading and storage controls.
 private final class MediaHandler: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
     let deck: Deck
+    private var requests: [ObjectIdentifier: Task<Void,Never>] = [:]
     init(deck: Deck) { self.deck = deck }
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        do {
-            guard let url = task.request.url, url.host == "deck" else { throw URLError(.badURL) }
-            let data = try deck.media(named: String(url.path(percentEncoded: false).dropFirst()))
-            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
-            task.didReceive(data)
-            task.didFinish()
-        } catch { task.didFailWithError(error) }
+        let id=ObjectIdentifier(task)
+        requests[id]=Task { @MainActor in
+            defer {requests.removeValue(forKey:id)}
+            do {
+                guard let url=task.request.url,url.host=="deck" else {throw URLError(.badURL)}
+                let name=String(url.path(percentEncoded:false).dropFirst())
+                let data:Data
+                if let cached=try? deck.media(named:name) {data=cached}
+                else if let fetch=deck.fetchMedia {data=try await fetch(name)}
+                else {throw URLError(.fileDoesNotExist)}
+                guard !Task.isCancelled else {return}
+                let mime=UTType(filenameExtension:url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+                task.didReceive(URLResponse(url:url,mimeType:mime,expectedContentLength:data.count,textEncodingName:nil))
+                task.didReceive(data);task.didFinish()
+            } catch {if !Task.isCancelled {task.didFailWithError(error)}}
+        }
     }
 
-    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {}
+    func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
+        requests.removeValue(forKey:ObjectIdentifier(task))?.cancel()
+    }
+
+    func webView(_ webView: WKWebView,didFinish navigation: WKNavigation!) {
+        guard TimingProbe.enabled else {return}
+        webView.callAsyncJavaScript("""
+          if (window.MathJax?.startup) await MathJax.startup.promise;
+          await Promise.all([...document.images].map(i=>i.decode()));
+          await document.fonts.ready;
+          await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+          return document.querySelector('#qa')?.innerText.length > 0 || document.images.length > 0;
+          """, arguments:[:],in:nil,in:.page) {result in
+            if case .success(let value)=result, value as? Bool==true {TimingProbe.painted()}
+        }
+    }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {

@@ -12,13 +12,16 @@ import tempfile
 import time
 from contextlib import closing
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
 from anki.collection import Collection
 from aqt.practice import open_practice_db
 from aqt.practice_export import export_practice_deck
+
+if TYPE_CHECKING:
+    from aqt.practice_stream import Reader
 
 DEFAULT_SERVER = "https://donkie-sync.tail75af56.ts.net"
 
@@ -40,7 +43,11 @@ def request(
         or url.fragment
     ):
         raise ValueError("Enter the HTTPS address of the sync server.")
-    hdr = {"Authorization": "Bearer " + config["token"], **(headers or {})}
+    hdr = {
+        "Authorization": "Bearer " + config["token"],
+        "X-Donkie-Sync": "2",
+        **(headers or {}),
+    }
     with closing(
         http.client.HTTPSConnection(url.hostname, url.port, timeout=300)
     ) as conn:
@@ -103,6 +110,8 @@ def exchange(db_path: Path, config: dict) -> bool:
                         (cid, epoch, stage, rnd),
                     )
                 put_meta(db, "cursor", str(data["cursor"]))
+                if "content_seq" in data:
+                    put_meta(db, "cloud_seq", str(data["content_seq"]))
             if not data["more"] and len(rows) < 1000:
                 return changed
 
@@ -192,7 +201,32 @@ class PracticeSync:
         self.timer.setInterval(15_000)
         qconnect(self.timer.timeout, self.tick)
         self.active = False
+        from aqt import gui_hooks
+
+        self.last_catalog: float = 0.0
+        self.edit_generation = 0
+        self.edit_timer = QTimer(mw)
+        self.edit_timer.setSingleShot(True)
+        qconnect(self.edit_timer.timeout, self.tick)
+
+        def edited(changes, _initiator):
+            if self.active and any(
+                (
+                    changes.card,
+                    changes.note,
+                    changes.deck,
+                    changes.notetype,
+                    changes.deck_config,
+                    changes.tag,
+                )
+            ):
+                self.edit_generation += 1
+                self.last_catalog = 0
+                self.edit_timer.start(900)
+
+        gui_hooks.operation_did_execute.append(edited)
         self.authenticating = False
+        self.cloud_reader: Reader | None = None
         self.message = ""
         self.last_catalog = 0.0
         self.folder: Path | None = None
@@ -232,6 +266,9 @@ class PracticeSync:
     def stop(self):
         self.active = False
         self.timer.stop()
+        if self.cloud_reader:
+            self.cloud_reader.close()
+            self.cloud_reader = None
 
     def tick(self, manual=False):
         from aqt.utils import tooltip
@@ -251,6 +288,7 @@ class PracticeSync:
         config = self.config.copy()
         folder = self.folder
         path = Path(col.path).with_suffix(".practice.sqlite")
+        generation = self.edit_generation
         check_catalog = (
             manual
             or time.monotonic() - self.last_catalog >= 300
@@ -263,6 +301,9 @@ class PracticeSync:
         def finish(error=None):
             self.busy = False
             if same_profile():
+                if self.edit_generation != generation:
+                    self.last_catalog = 0
+                    self.edit_timer.start(900)
                 self.message = str(error) if error else "Up to date"
                 if manual:
                     tooltip("donkie sync: " + self.message)
@@ -316,7 +357,13 @@ class PracticeSync:
                         reviewer._showEaseButtons()
                     else:
                         reviewer._showAnswerButton()
-            if check_catalog and config.get("email"):
+            remote_edits = False
+            if config.get("email"):
+                with closing(sqlite3.connect(path)) as db:
+                    remote_edits = meta(db, "cloud_seq", "0") != meta(
+                        db, "native_seq", "0"
+                    )
+            if (check_catalog or remote_edits) and config.get("email"):
                 self.google_catalog(
                     col,
                     config,
@@ -348,7 +395,41 @@ class PracticeSync:
                     self.last_catalog = time.monotonic()
                     finish()
                     return
-                if action[0] == "upload":
+                if action[0] == "delta-upload":
+                    from aqt import practice_delta
+
+                    self.mw.taskman.run_in_background(
+                        lambda: practice_delta.publish(cache, config, path),
+                        uploaded,
+                        uses_collection=False,
+                    )
+                elif action[0] == "delta-download":
+                    from aqt import practice_delta
+
+                    _, staging, signature, seq, base = action
+                    with staging as name:
+                        if (
+                            self.mw.state not in ("deckBrowser", "overview")
+                            or self.mw.app.activeModalWidget()
+                        ):
+                            finish("Return to the deck list to finish syncing edits.")
+                            return
+                        cloud.install(
+                            col,
+                            Path(name),
+                            path,
+                            signature,
+                            base,
+                            cloud.local_meta(path, "server_desktop"),
+                            seq,
+                        )
+                        practice_delta.baseline(
+                            col, cache, catalog_signature(col), seq, base
+                        )
+                        self.mw.reset()
+                        self.last_catalog = time.monotonic()
+                    finish()
+                elif action[0] == "upload":
                     self.mw.taskman.run_in_background(
                         lambda: cloud.publish(action, config, path),
                         uploaded,
@@ -356,10 +437,39 @@ class PracticeSync:
                     )
                 else:
                     _, remote, signature = action
+                    if (
+                        remote.get("incremental") == 2
+                        and not col.db.scalar("SELECT count(*) FROM notes")
+                        and not self.cloud_reader
+                    ):
+                        from aqt.practice_stream import Reader
+
+                        self.cloud_reader = Reader(self, path)
+                        self.cloud_reader.show()
+
+                    def restore():
+                        from aqt import practice_delta
+
+                        staged = cloud.stage_remote(config, remote, cache)
+                        try:
+                            head = (
+                                practice_delta.api(config, "/v2/head")["seq"]
+                                if remote.get("incremental") == 2
+                                else 0
+                            )
+                            if head:
+                                practice_delta.apply_revisions(
+                                    Path(staged.name), config, 1, head
+                                )
+                            return staged, head
+                        except BaseException:
+                            staged.cleanup()
+                            raise
 
                     def downloaded(fut):
                         try:
-                            with fut.result() as name:
+                            staged, head = fut.result()
+                            with staged as name:
                                 if (
                                     not same_profile()
                                     or self.mw.state not in ("deckBrowser", "overview")
@@ -376,6 +486,7 @@ class PracticeSync:
                                     signature,
                                     remote["revision"],
                                     remote["desktop"],
+                                    head,
                                 )
                                 self.mw.reset()
                                 self.last_catalog = time.monotonic()
@@ -384,7 +495,7 @@ class PracticeSync:
                             finish(exc)
 
                     self.mw.taskman.run_in_background(
-                        lambda: cloud.stage_remote(config, remote, cache),
+                        restore,
                         downloaded,
                         uses_collection=False,
                     )
@@ -460,6 +571,16 @@ class PracticeSync:
                     )
                     forget_key(old)
                 self.last_catalog = 0
+                if (
+                    remote
+                    and not self.mw.col.db.scalar("SELECT count(*) FROM notes")
+                    and not self.cloud_reader
+                ):
+                    from aqt.practice_stream import Reader
+
+                    (folder / "donkie-cache").mkdir(exist_ok=True)
+                    self.cloud_reader = Reader(self, path)
+                    self.cloud_reader.show()
                 self.tick()
                 tooltip("Signed in as " + result["email"])
             except Exception as exc:

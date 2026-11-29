@@ -18,6 +18,7 @@ struct DeckEntry: Identifiable, Hashable {
 
 final class Deck {
     private var db: OpaquePointer?
+    var fetchMedia: (@MainActor (String) async throws -> Data)?
     let url: URL
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 

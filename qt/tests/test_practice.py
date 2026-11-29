@@ -136,6 +136,7 @@ def test_sync_callback_refreshes_browser_after_remote_progress(
     manager.active = True
     manager.busy = False
     manager.config = {"library": "test"}
+    manager.edit_generation = 0
     manager.last_catalog = 0
     monkeypatch.setattr(practice_sync, "exchange", lambda *args: True)
     monkeypatch.setattr(practice_sync, "prepare", lambda *args: None)

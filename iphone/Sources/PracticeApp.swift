@@ -12,6 +12,7 @@ struct LibraryView: View {
     @State private var decks: [DeckEntry] = []
     @State private var path: [DeckEntry] = []
     @State private var counts: [UUID: PracticeCounts] = [:]
+    @State private var search = ""
     @State private var importing = false
     @State private var error: String?
     @Environment(\.scenePhase) private var scenePhase
@@ -64,15 +65,16 @@ struct LibraryView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            List(sync.entries + decks) { deck in
-                NavigationLink(value: deck) {
-                    VStack(alignment: .leading, spacing: 4) {
+            List((sync.entries + decks).filter {search.isEmpty || $0.title.localizedCaseInsensitiveContains(search)}) { deck in
+                Button {TimingProbe.tapped();path.append(deck)} label: {
+                    HStack { VStack(alignment: .leading, spacing: 4) {
                         Text(deck.title).font(.headline)
                         if let totals = deck.scope.flatMap({ sync.counts[$0] }) ?? counts[deck.exportID] {
                             CounterRow(counts: totals)
                         }
                     }
-                }
+                    Spacer(); Image(systemName:"chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary) }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
             }
             .overlay {
                 if decks.isEmpty && sync.entries.isEmpty {
@@ -87,10 +89,12 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("Practice decks")
+            .searchable(text:$search,prompt:"Find a deck")
             .toolbar {
                 Menu {
                     if let email = sync.credentials?.email {
                         Text(email)
+                        Button("Download all decks for offline study") {sync.cacheForOffline()}
                         Button("Sign in with Google", action: signIn)
                         Button("Sign out", role: .destructive) { confirmingSignOut = true }
                     } else {

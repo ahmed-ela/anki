@@ -27,13 +27,13 @@ struct SyncedCard: Equatable {
 
 final class SyncDatabase {
   let folder: URL
-  private var db: OpaquePointer?
-  private var attached = false
+  var db: OpaquePointer?
+  var attached = false
   var catalog: URL { folder.appendingPathComponent("library.sqlite") }
 
   init(library: UUID) throws {
     folder = URL.applicationSupportDirectory.appending(
-      path: "Sync/\(library.uuidString)", directoryHint: .isDirectory)
+      path: "\(TimingProbe.cacheDirectory)/\(library.uuidString)", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     guard sqlite3_open(folder.appendingPathComponent("progress.sqlite").path, &db) == SQLITE_OK
     else {
@@ -51,8 +51,8 @@ final class SyncDatabase {
   }
 
   deinit { sqlite3_close(db) }
-  private func failure() -> PracticeError { PracticeError(String(cString: sqlite3_errmsg(db))) }
-  private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+  func failure() -> PracticeError { PracticeError(String(cString: sqlite3_errmsg(db))) }
+  let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
   func query<T>(
     _ sql: String, _ values: [Int64] = [], strings: [String] = [], read: (OpaquePointer) -> T
@@ -99,30 +99,13 @@ final class SyncDatabase {
     try execute("INSERT OR REPLACE INTO metadata VALUES(?,?)", strings: [key, value])
   }
 
-  private func attach() throws {
+  func attach() throws {
     try execute("ATTACH DATABASE ? AS catalog", strings: [catalog.path])
     attached = true
   }
 
-  func install(_ download: URL, revision: String, library: UUID) throws {
-    let file = try Deck(download)
-    guard try file.entry().exportID == library else {
-      throw PracticeError("The downloaded library has a different identity.")
-    }
-    if attached {
-      try execute("DETACH DATABASE catalog")
-      attached = false
-    }
-    if FileManager.default.fileExists(atPath: catalog.path) {
-      _ = try FileManager.default.replaceItemAt(catalog, withItemAt: download)
-    } else {
-      try FileManager.default.moveItem(at: download, to: catalog)
-    }
-    try attach()
-    try setMeta("revision", revision)
-  }
-
   func entries(library: UUID) throws -> [(DeckEntry, PracticeCounts)] {
+    if incremental { return try cachedEntries(library: library) }
     guard attached else { return [] }
     return try query(
       """
@@ -148,7 +131,7 @@ final class SyncDatabase {
     try query(
       """
       SELECT count(*) FILTER (WHERE coalesce(stage,0)=0),count(*) FILTER (WHERE stage=1),count(*) FILTER (WHERE stage=2)
-      FROM catalog.members m LEFT JOIN states s ON m.card=s.card WHERE deck=?
+      FROM \(incremental ? "catalog.listing" : "catalog.members") m LEFT JOIN states s ON m.card=s.card WHERE deck=?
       """, [deck]
     ) { row in
       PracticeCounts(
@@ -158,7 +141,20 @@ final class SyncDatabase {
   }
 
   func next(_ deck: Int64) throws -> SyncedCard? {
-    try query(
+    if incremental {
+      return try query(
+        """
+        SELECT m.card,CASE WHEN b.version>=m.version THEN b.pos ELSE -1 END,coalesce(s.round,1) AS visit
+        FROM catalog.listing m LEFT JOIN states s ON s.card=m.card LEFT JOIN catalog.bodies b ON b.id=m.card
+        WHERE m.deck=? AND coalesce(s.stage,0)<2 ORDER BY visit,m.rank LIMIT 1
+        """, [deck]
+      ) { r in
+        SyncedCard(
+          id: sqlite3_column_int64(r, 0), position: Int(sqlite3_column_int64(r, 1)),
+          round: Int(sqlite3_column_int64(r, 2)))
+      }.first
+    }
+    return try query(
       """
       SELECT m.card,m.position,coalesce(s.round,1) AS visit FROM catalog.members m LEFT JOIN states s ON m.card=s.card
       WHERE m.deck=? AND coalesce(s.stage,0)<2 ORDER BY visit,m.position LIMIT 1
@@ -182,21 +178,31 @@ final class SyncDatabase {
   }
   func restart(_ deck: Int64) throws {
     try execute(
-      "UPDATE states SET epoch=epoch+1,stage=0,round=1,dirty=1 WHERE card IN (SELECT card FROM catalog.members WHERE deck=?)",
+      "UPDATE states SET epoch=epoch+1,stage=0,round=1,dirty=1 WHERE card IN (SELECT card FROM \(incremental ? "catalog.listing" : "catalog.members") WHERE deck=?)",
       [deck])
   }
   // Old offline exports did not contain Anki card IDs. Only adopt one when
   // its name, card order and both rendered sides match the synced deck.
   func adopt(_ entry: DeckEntry) throws -> Bool {
     guard attached else { return false }
+    if incremental {
+      guard
+        let id = try query(
+          "SELECT id FROM catalog.deck_info WHERE name=? AND loaded=version",
+          strings: [entry.title], read: { sqlite3_column_int64($0, 0) }
+        ).first
+      else { return false }
+      guard try missing(id, limit: 1).isEmpty else { return false }
+    }
     let key = "import-" + entry.exportID.uuidString
     let previous = try meta(key)
     if previous == "adopted" { return true }
-    let revision = try meta("revision")
+    let revision = incremental ? try meta("v2-base") + ":" + meta("v2-seq") : try meta("revision")
     if previous == revision { return false }
     guard
       let scope = try query(
-        "SELECT id FROM catalog.decks WHERE name=?", strings: [entry.title],
+        "SELECT id FROM \(incremental ? "catalog.deck_info" : "catalog.decks") WHERE name=?",
+        strings: [entry.title],
         read: { sqlite3_column_int64($0, 0) }
       ).first
     else {
@@ -208,8 +214,7 @@ final class SyncDatabase {
     let ids = try query(
       """
       WITH ordered AS (
-          SELECT position,card,row_number() OVER (ORDER BY position)-1 AS legacy_pos
-          FROM catalog.members WHERE deck=?
+          \(incremental ? "SELECT b.pos AS position,m.card,row_number() OVER (ORDER BY m.rank)-1 AS legacy_pos FROM catalog.listing m JOIN catalog.bodies b ON b.id=m.card WHERE m.deck=?" : "SELECT position,card,row_number() OVER (ORDER BY position)-1 AS legacy_pos FROM catalog.members WHERE deck=?")
       )
       SELECT o.card FROM ordered o
       JOIN catalog.cards c ON c.position=o.position
@@ -259,6 +264,25 @@ final class SyncDatabase {
       r in (0..<4).map { sqlite3_column_int64(r, $0) }
     }
   }
+  @discardableResult
+  func mergeRows(_ rows: [[Int64]]) throws -> Bool {
+    var changed = false
+    for row in rows {
+      guard row.count == 4, row[0] > 0, row[1] >= 0, (0...2).contains(row[2]), row[3] >= 1 else {
+        throw PracticeError("Invalid progress from the server.")
+      }
+      try execute(
+        """
+        INSERT INTO states VALUES(?,?,?,?,0) ON CONFLICT(card) DO UPDATE SET
+          epoch=excluded.epoch,
+          stage=CASE WHEN excluded.epoch>epoch THEN excluded.stage ELSE max(stage,excluded.stage) END,
+          round=CASE WHEN excluded.epoch>epoch THEN excluded.round ELSE max(round,excluded.round) END
+        WHERE excluded.epoch>epoch OR (excluded.epoch=epoch AND (excluded.stage>stage OR excluded.round>round))
+        """, row)
+      if sqlite3_changes(db) > 0 { changed = true }
+    }
+    return changed
+  }
   func merge(_ page: ProgressPage, sent: [[Int64]]) throws -> Bool {
     var changed = false
     try transaction {
@@ -266,20 +290,7 @@ final class SyncDatabase {
         try execute(
           "UPDATE states SET dirty=0 WHERE card=? AND epoch=? AND stage=? AND round=?", row)
       }
-      for row in page.rows {
-        guard row.count == 4, row[0] > 0, row[1] >= 0, (0...2).contains(row[2]), row[3] >= 1 else {
-          throw PracticeError("Invalid progress from the server.")
-        }
-        try execute(
-          """
-          INSERT INTO states VALUES(?,?,?,?,0) ON CONFLICT(card) DO UPDATE SET
-            epoch=excluded.epoch,
-            stage=CASE WHEN excluded.epoch>epoch THEN excluded.stage ELSE max(stage,excluded.stage) END,
-            round=CASE WHEN excluded.epoch>epoch THEN excluded.round ELSE max(round,excluded.round) END
-          WHERE excluded.epoch>epoch OR (excluded.epoch=epoch AND (excluded.stage>stage OR excluded.round>round))
-          """, row)
-        if sqlite3_changes(db) > 0 { changed = true }
-      }
+      changed = try mergeRows(page.rows)
       try setMeta("cursor", String(page.cursor))
     }
     return changed
@@ -290,10 +301,6 @@ struct ProgressPage: Decodable {
   let rows: [[Int64]]
   let cursor: Int64
   let more: Bool
-}
-private struct CatalogInfo: Decodable {
-  let library: UUID
-  let revision: String
 }
 private struct AccountSession: Decodable {
   let email: String?
@@ -326,10 +333,16 @@ final class SyncStore: ObservableObject {
   @Published var status = ""
   @Published var busy = false
   var database: SyncDatabase?
+  var offlineTask: Task<Void, Never>?
+  var prefetchTask: Task<Void, Never>?
+  var assetTasks: [String: Task<Data, Error>] = [:]
   private var delayed: Task<Void, Never>?
-  private let session: URLSession
+  let session: URLSession
   init() {
     let config = URLSessionConfiguration.ephemeral
+    #if DEBUG && targetEnvironment(simulator)
+      if TimingProbe.offline { config.protocolClasses = [OfflineProbe.self] }
+    #endif
     config.timeoutIntervalForRequest = 60
     config.timeoutIntervalForResource = 3600
     session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
@@ -350,7 +363,7 @@ final class SyncStore: ObservableObject {
       uniqueKeysWithValues: items.compactMap { entry, c in entry.scope.map { ($0, c) } })
   }
 
-  private func request(_ server: URL, _ endpoint: String, token: String? = nil, data: Data? = nil)
+  func request(_ server: URL, _ endpoint: String, token: String? = nil, data: Data? = nil)
     -> URLRequest
   {
     var req = URLRequest(url: server.appending(path: endpoint))
@@ -362,7 +375,7 @@ final class SyncStore: ObservableObject {
     }
     return req
   }
-  private func check(_ response: URLResponse) throws -> HTTPURLResponse {
+  func check(_ response: URLResponse) throws -> HTTPURLResponse {
     guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
       throw PracticeError(
         "Sync request failed (\((response as? HTTPURLResponse)?.statusCode ?? 0)).")
@@ -434,9 +447,28 @@ final class SyncStore: ObservableObject {
       if self.credentials?.token != credentials.token, self.credentials != nil { schedule() }
     }
     do {
+      func syncIndex() async throws {
+        let idx: DeckIndex = try await fetch(
+          "v2/index",
+          [
+            "base": try store.meta("v2-base"),
+            "seq": Int64(try store.meta("v2-seq")) ?? -1,
+            "clock": Int64(try store.meta("v2-clock")) ?? -1,
+          ], using: credentials)
+        guard self.credentials?.token == credentials.token else { return }
+        let contentChanged =
+          (try store.meta("v2-base")) != idx.base || (try? store.meta("v2-seq")) != String(idx.seq)
+        if !idx.base.isEmpty, try store.installIndex(idx, library: credentials.library) {
+          if contentChanged { catalogChange += 1 }
+          change += 1
+          try refresh()
+        }
+        status = idx.base.isEmpty ? "Waiting for your Mac to sync its decks." : "Up to date"
+      }
+      if !store.incremental { try await syncIndex() }
       var changed = false
       repeat {
-        let batch = try store.outgoing()
+        let batch = TimingProbe.enabled ? [] : try store.outgoing()
         let upload = try ProgressUpload(rows: batch, cursor: Int64(store.meta("cursor")) ?? 0)
         let req = request(
           credentials.server, "v1/progress", token: credentials.token,
@@ -452,29 +484,7 @@ final class SyncStore: ObservableObject {
         change += 1
         try refresh()
       }
-      let (meta, resp) = try await session.data(
-        for: request(credentials.server, "v1/catalog", token: credentials.token))
-      guard self.credentials?.token == credentials.token else { return }
-      _ = try check(resp)
-      let record = try JSONDecoder().decode(CatalogInfo.self, from: meta)
-      guard record.library == credentials.library else {
-        throw PracticeError("Unexpected library.")
-      }
-      if !record.revision.isEmpty, try store.meta("revision") != record.revision {
-        status = "Downloading decks…"
-        let (file, response) = try await session.download(
-          for: request(credentials.server, "v1/package", token: credentials.token))
-        guard self.credentials?.token == credentials.token else { return }
-        let http = try check(response)
-        let revision =
-          http.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(
-            in: CharacterSet(charactersIn: "\"")) ?? record.revision
-        try store.install(file, revision: revision, library: credentials.library)
-        catalogChange += 1
-        change += 1
-        try refresh()
-      }
-      status = record.revision.isEmpty ? "Waiting for your Mac to sync its decks." : "Up to date"
+      try await syncIndex()
     } catch {
       if self.credentials?.token == credentials.token {
         status = "Sync pending. " + error.localizedDescription

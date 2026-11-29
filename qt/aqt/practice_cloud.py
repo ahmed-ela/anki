@@ -72,7 +72,10 @@ def stage_remote(
             conn.request(
                 "GET",
                 "/v1/desktop",
-                headers={"Authorization": "Bearer " + config["token"]},
+                headers={
+                    "Authorization": "Bearer " + config["token"],
+                    "X-Donkie-Sync": "2",
+                },
             )
             res = conn.getresponse()
             if (
@@ -103,11 +106,19 @@ def local_meta(path: Path, key: str) -> str:
         return meta(db, key)
 
 
-def remember(path: Path, signature: str, revision: str, desktop: str = "") -> None:
+def remember(
+    path: Path,
+    signature: str,
+    revision: str,
+    desktop: str = "",
+    native_seq: int | None = None,
+) -> None:
     with closing(sqlite3.connect(path)) as db, db:
         put_meta(db, "signature", signature)
         put_meta(db, "server_revision", revision)
         put_meta(db, "server_desktop", desktop)
+        if native_seq is not None:
+            put_meta(db, "native_seq", str(native_seq))
 
 
 def plan(col, config, cache, path):
@@ -139,6 +150,14 @@ def plan(col, config, cache, path):
         # The existing owner was authenticated to this exact library prior to first Google sign-in.
         remember(path, last, remote["revision"], remote["desktop"])
         base = remote["revision"]
+    if (
+        remote.get("incremental") == 2
+        and remote["desktop"]
+        and remote["revision"] == base
+    ):
+        from aqt import practice_delta
+
+        return practice_delta.plan(col, config, cache, path, remote, signature, last)
     if signature == last and remote["desktop"] and remote["revision"] == base:
         if not desktop:
             remember(path, signature, base, remote["desktop"])
@@ -216,11 +235,12 @@ def recover(profile: Path) -> None:
         journal["signature"],
         journal["revision"],
         journal.get("desktop", ""),
+        journal.get("native_seq", 0),
     )
     marker.unlink()
 
 
-def install(col, staging, path, original_signature, revision, desktop=""):
+def install(col, staging, path, original_signature, revision, desktop="", native_seq=0):
     if catalog_signature(col) != original_signature:
         raise ValueError(
             "Cards changed while downloading. Your local edits are saved. Sync again."
@@ -241,6 +261,7 @@ def install(col, staging, path, original_signature, revision, desktop=""):
             signature=local_meta(path, "signature"),
             revision=local_meta(path, "server_revision"),
             desktop=local_meta(path, "server_desktop"),
+            native_seq=int(local_meta(path, "native_seq") or 0),
         )
         with tempfile.NamedTemporaryFile(
             dir=backup.parent, mode="w", delete=False
@@ -258,7 +279,7 @@ def install(col, staging, path, original_signature, revision, desktop=""):
                 staged.rename(target)
         col.reopen()
         col._load_scheduler()
-        remember(path, catalog_signature(col), revision, desktop)
+        remember(path, catalog_signature(col), revision, desktop, native_seq)
         marker.unlink()
     except BaseException:
         col.close()
