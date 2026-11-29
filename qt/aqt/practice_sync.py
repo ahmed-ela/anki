@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from anki.collection import Collection
+from aqt import practice_history as history
 from aqt.practice import open_practice_db
 from aqt.practice_export import export_practice_deck
 
@@ -81,12 +82,23 @@ def put_meta(db: sqlite3.Connection, key: str, value: str) -> None:
 def exchange(db_path: Path, config: dict) -> bool:
     changed = False
     with closing(sqlite3.connect(db_path, timeout=20)) as db:
+        history.initialize(db)
         while True:
             rows = db.execute(
                 "SELECT card,epoch,stage,round FROM card_state WHERE dirty=1 ORDER BY card LIMIT 1000"
             ).fetchall()
             cursor = int(meta(db, "cursor", "0"))
-            data = request(config, "/v1/progress", {"cursor": cursor, "rows": rows})
+            receipts = history.outgoing(db)
+            data = request(
+                config,
+                "/v1/progress",
+                {
+                    "cursor": cursor,
+                    "rows": rows,
+                    "historyCursor": int(meta(db, "historyCursor", "0")),
+                    "history": receipts,
+                },
+            )
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 db.executemany(
@@ -109,10 +121,18 @@ def exchange(db_path: Path, config: dict) -> bool:
                         DO UPDATE SET epoch=excluded.epoch,stage=excluded.stage,round=excluded.round""",
                         (cid, epoch, stage, rnd),
                     )
+                if "historyCursor" in data:
+                    changed = history.merge(db, data["history"], receipts) or changed
+                    put_meta(db, "historyCursor", str(data["historyCursor"]))
                 put_meta(db, "cursor", str(data["cursor"]))
                 if "content_seq" in data:
                     put_meta(db, "cloud_seq", str(data["content_seq"]))
-            if not data["more"] and len(rows) < 1000:
+            if (
+                not data["more"]
+                and len(rows) < 1000
+                and not data.get("historyMore")
+                and (len(receipts) < 100 or "historyCursor" not in data)
+            ):
                 return changed
 
 
@@ -341,6 +361,8 @@ class PracticeSync:
                 finish()
                 return
             if changed:
+                if reader := getattr(self, "cloud_reader", None):
+                    reader.refresh_progress()
                 if self.mw.state == "deckBrowser":
                     self.mw.deckBrowser.refresh()
                 elif self.mw.state == "overview":

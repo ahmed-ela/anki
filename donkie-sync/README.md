@@ -1,6 +1,6 @@
 # donkie sync
 
-Each Google account has a private library identified by Google's stable account ID. The Mac publishes an editable Anki collection with media and a smaller rendered library for iPhone. A new Mac profile can download the editable collection. Both clients exchange incremental grades by card ID. Completed cards stay completed within a session, and restarting a deck increments its practice generation.
+Each Google account has a private library identified by Google's stable account ID. The Mac publishes an editable Anki collection with media and a smaller rendered library for iPhone. A new Mac profile can download the editable collection. Both clients exchange incremental grades by card ID. The server also stores undo history for each account and study deck. Each client caches the history and queues offline changes until its next sync. Completed cards stay completed within a session, and restarting a deck increments its practice generation.
 
 Clients open the system browser to sign in with Google. The service requests only OpenID and verified email, validates the browser state and cookie, then exchanges a single-use code with the initiating app using PKCE. The app keeps an individual revocable session in its device keychain. The server stores session hashes and expirations. Google credentials stay on the server. Upon first sign-in a new account gets an empty library. An administrator migrating an existing library can first reserve its ID for the owner's verified email in the `reserved_accounts` table. After that first sign-in, the library follows the Google account ID. Linked accounts require Google sign-in on every device.
 
@@ -17,7 +17,7 @@ Create a Google Auth Platform web client with the HTTPS redirect URI `https://YO
 ```sh
 kubectl apply -f edge.yaml
 kubectl -n donkie-sync create secret generic google-oauth --from-file=google.json=/private/path/client.json --dry-run=client -o yaml | kubectl apply -f -
-kubectl -n donkie-sync create configmap sync-api --from-file=server.py --from-file=google_login.py --from-file=incremental.py --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n donkie-sync create configmap sync-api --from-file=server.py --from-file=google_login.py --from-file=incremental.py --from-file=review_history.py --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n donkie-sync rollout status deployment/edge
 ```
 

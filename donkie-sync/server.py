@@ -18,6 +18,7 @@ from pathlib import Path
 
 import google_login
 import incremental
+import review_history
 
 ROOT = Path(os.environ.get("DONKIE_DATA", "/data"))
 MAX_PACKAGE = 3 * 1024**3
@@ -46,6 +47,7 @@ def initialize():
             revision TEXT NOT NULL, sha TEXT NOT NULL);
         """)
         google_login.initialize(db)
+        review_history.initialize(db)
 
 
 def digest(value):
@@ -80,6 +82,16 @@ def reconcile(db, library, body):
     ).fetchone()
     if cursor > clock:
         raise Problem(409, "Progress cursor belongs to another library")
+    history = {}
+    protected = {}
+    if "historyCursor" in body:
+        try:
+            history, protected = review_history.exchange(db, library, body)
+        except ValueError as exc:
+            raise Problem(400, str(exc)) from exc
+    # A correction made offline must not erase a newer answer already recorded
+    # on another device. Publish the preserved state at a fresh epoch to every client.
+    rows = list(rows) + list(protected.values())
     for row in rows:
         if (
             not isinstance(row, list)
@@ -117,6 +129,7 @@ def reconcile(db, library, body):
     ).fetchall()
     next_cursor = results[-1][0] if results else clock
     return {
+        **history,
         "rows": [r[1:] for r in results],
         "cursor": next_cursor,
         "more": next_cursor < clock,

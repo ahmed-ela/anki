@@ -1278,6 +1278,13 @@ title="{}" {}>{}</button>""".format(
 
     def undo(self) -> None:
         "Call operations/collection.py:undo() directly instead."
+        if (
+            self.state == "review"
+            and self.reviewer.session
+            and self.reviewer.session.last_answer()
+        ):
+            self.reviewer.undo_practice_answer()
+            return
         undo(parent=self)
 
     def redo(self) -> None:
@@ -1287,7 +1294,15 @@ title="{}" {}>{}</button>""".format(
     def undo_actions_info(self) -> UndoActionsInfo:
         "Info about the current undo/redo state for updating menus."
         status = self.col.undo_status() if self.col else UndoStatus()
-        return UndoActionsInfo.from_undo_status(status)
+        info = UndoActionsInfo.from_undo_status(status)
+        if (
+            self.state == "review"
+            and self.reviewer.session
+            and self.reviewer.session.last_answer()
+        ):
+            info.undo_text = "Undo last practice answer"
+            info.can_undo = True
+        return info
 
     def update_undo_actions(self) -> None:
         """Tell the UI to redraw the undo/redo menu actions based on the current state.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from aqt.operations.scheduling import (
     rebuild_filtered_deck,
     unbury_deck,
 )
-from aqt.practice import PracticeCounts, overview_counts
+from aqt.practice import PracticeCounts, PracticeSession, overview_status
 from aqt.practice_export import export_practice_deck
 from aqt.sound import av_player
 from aqt.toolbar import BottomBar
@@ -58,6 +59,7 @@ class Overview:
         self.mw = mw
         self.web = mw.web
         self.bottom = BottomBar(mw, mw.bottomWeb)
+        self.last_answer: str | None = None
         self._refresh_needed = False
 
     def show(self) -> None:
@@ -67,10 +69,10 @@ class Overview:
         self.refresh()
 
     def refresh(self) -> None:
-        def success(counts: PracticeCounts) -> None:
+        def success(result: tuple[PracticeCounts, str | None]) -> None:
             if self.mw.state != "overview":
                 return
-            self.counts = counts
+            self.counts, self.last_answer = result
             self._refresh_needed = False
             self._renderPage()
             self._renderBottom()
@@ -79,7 +81,7 @@ class Overview:
 
         QueryOp(
             parent=self.mw,
-            op=overview_counts,
+            op=overview_status,
             success=success,
         ).run_in_background()
 
@@ -104,6 +106,20 @@ class Overview:
     def _linkHandler(self, url: str) -> bool:
         if url == "study":
             self.mw.moveToState("review")
+        elif url.startswith("undoPractice:"):
+            with closing(
+                PracticeSession(
+                    self.mw.col,
+                    self.mw.col.decks.get_current_id(),
+                    restart_if_complete=False,
+                )
+            ) as session:
+                restored = session.undo(url.split(":", 1)[1])
+            if restored:
+                self.mw.moveToState("review")
+                self.mw.practice_sync.tick()
+            else:
+                self.refresh()
         elif url == "exportPractice":
             self.export_for_iphone()
         elif url == "anki":
@@ -238,6 +254,11 @@ class Overview:
             if any(counts)
             else "No active cards in this deck."
         )
+
+        if self.last_answer:
+            action += self.mw.button(
+                "undoPractice:" + self.last_answer, "Undo last answer"
+            )
 
         def row(label: str, klass: str, count: int) -> str:
             return f'<tr><td>{label}:</td><td><b><span class="{klass}">{count}</span></b></td></tr>'

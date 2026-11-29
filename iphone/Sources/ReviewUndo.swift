@@ -53,21 +53,15 @@ private struct ReviewShake: UIViewRepresentable {
 private struct ReviewUndo: ViewModifier {
     let gradeID: UUID?
     let perform: () -> Void
-    @State private var confirm = false
 
     func body(content: Content) -> some View {
-        let requestUndo = { if UIAccessibility.isShakeToUndoEnabled { confirm = true } }
+        let requestUndo = { if UIAccessibility.isShakeToUndoEnabled { perform() } }
         content
             .environment(\.onReviewShake, gradeID == nil ? nil : requestUndo)
             .background {
                 ReviewShake(gradeID: gradeID, onShake: requestUndo)
                     .frame(width: 0, height: 0)
-                    .alert("Undo last answer?", isPresented: $confirm) {
-                        Button("Cancel", role: .cancel) {}
-                        Button("Undo", action: perform)
-                    }
             }
-            .onChange(of: gradeID) { _, _ in confirm = false }
             .toolbar {
                 Button(action: perform) {
                     Label("Undo last answer", systemImage: "arrow.uturn.backward")

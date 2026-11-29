@@ -144,3 +144,33 @@ def test_sync_callback_refreshes_browser_after_remote_progress(
     browser.refresh.assert_called_once_with()
     assert not manager.busy
     assert manager.message == "Up to date"
+
+
+def test_persistent_undo_is_scoped_to_the_studied_deck(collection: Collection) -> None:
+    col = collection
+    parent = col.decks.id("Undo parent")
+    child = col.decks.id("Undo parent::Child")
+    assert parent and child
+    a, b = add_cards(col, child, 2)
+    with closing(PracticeSession(col, parent)) as study:
+        study.mark_seen(a)
+        study.answer(a, 1, right=False)
+        study.mark_seen(b)
+        first = study.last_answer()
+        assert first
+        study.answer(b, 1, right=True)
+        study.mark_seen(a)
+        study.answer(a, 2, right=True)
+    with closing(PracticeSession(col, child, restart_if_complete=False)) as other:
+        assert other.last_answer() is None
+    with closing(PracticeSession(col, parent, restart_if_complete=False)) as study:
+        latest = study.last_answer()
+        assert latest and not study.undo(first) and study.undo(latest)
+        assert study.current() == (a, 2)
+        second = study.last_answer()
+        assert second and study.undo(second)
+        assert study.current() == (b, 1)
+        assert study.undo(first)
+        assert study.current() == (a, 1)
+        assert study.counts() == (1, 1, 0)
+        assert study.last_answer() is None

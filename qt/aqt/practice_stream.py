@@ -15,6 +15,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import unquote, urlsplit
 
+from aqt import practice_history as history
 from aqt.practice_delta import api
 from aqt.practice_sync import exchange
 from aqt.qt import (
@@ -121,13 +122,18 @@ class Reader(QDialog):
         self.manager = manager
         self.config = manager.config.copy()
         self.dbpath = path
+        with closing(sqlite3.connect(path)) as db:
+            history.initialize(db)
         self.alive = True
         self.serial = 0
         self.did = None
         self.current = None
         self.rows = {}
         self.members = []
+        self.member_ids: set[int] = set()
         self.checkpoint = {}
+        self.last_grade = None
+        self.following = None
         self.setWindowTitle("donkie — Cloud decks")
         self.resize(720, 620)
         self.layout_ = QVBoxLayout(self)
@@ -147,6 +153,7 @@ class Reader(QDialog):
         self.controls = {}
         for name, fn in (
             ("Decks", self.index),
+            ("Undo last answer", self.undo),
             ("Show answer", self.reveal),
             ("Wrong", lambda: self.grade(False)),
             ("Right", lambda: self.grade(True)),
@@ -242,7 +249,14 @@ class Reader(QDialog):
 
     def buttons(self, *visible):
         for name, b in self.controls.items():
-            b.setVisible(name in visible)
+            b.setVisible(
+                name in visible
+                or (
+                    name == "Undo last answer"
+                    and self.did is not None
+                    and self.last_grade is not None
+                )
+            )
 
     def index(self):
         self.serial += 1
@@ -270,6 +284,9 @@ class Reader(QDialog):
             return
         self.serial += 1
         self.did = did
+        self.following = self.last_grade = None
+        self.members = []
+        self.member_ids.clear()
         self.listing.hide()
         self.search.hide()
         self.web.show()
@@ -279,6 +296,7 @@ class Reader(QDialog):
 
         def ready(result):
             self.members = [m[0] for m in result["members"]]
+            self.member_ids = set(self.members)
             self.rows = {r[0]: r for r in result["cards"]}
             with closing(sqlite3.connect(self.dbpath, timeout=20)) as db, db:
                 for cid, epoch, stage, rnd in result.get("states", []):
@@ -289,16 +307,33 @@ class Reader(QDialog):
                         WHERE excluded.epoch>=epoch""",
                         (cid, epoch, stage, rnd),
                     )
-            with closing(sqlite3.connect(self.dbpath)) as db:
-                self.checkpoint = {
-                    cid: (stage, rnd)
-                    for cid, stage, rnd in db.execute(
-                        "SELECT card,stage,round FROM card_state"
-                    )
-                }
-            self.advance()
+            self.refresh_progress(force=True)
+            self.later(
+                lambda: exchange(self.dbpath, self.config),
+                lambda changed: self.refresh_progress() if changed else None,
+            )
 
         self.later(lambda: api(self.config, "/v2/open", {"deck": did}), ready)
+
+    def refresh_progress(self, force=False):
+        if not self.alive or self.did is None or (not self.members and not force):
+            return
+        with closing(sqlite3.connect(self.dbpath)) as db:
+            states = {
+                cid: (stage, rnd)
+                for cid, stage, rnd in db.execute(
+                    "SELECT card,stage,round FROM card_state"
+                )
+                if cid in self.member_ids
+            }
+            entry = history.head(db, self.did, self.member_ids.__contains__)
+        if (
+            force
+            or states != self.checkpoint
+            or self.last_grade != (entry["id"] if entry else None)
+        ):
+            self.checkpoint = states
+            self.advance()
 
     def advance(self):
         pending = [
@@ -306,13 +341,17 @@ class Reader(QDialog):
             for rank, cid in enumerate(self.members)
             if self.checkpoint.get(cid, (0, 1))[0] != 2
         ]
+        with closing(sqlite3.connect(self.dbpath)) as db:
+            preferred = history.restored_card(db, self.did)
+            entry = history.head(db, self.did, self.member_ids.__contains__)
+            self.last_grade = entry["id"] if entry else None
         if not pending:
             self.current = None
             self.web.setHtml("")
             self.label.setText("Deck complete")
             self.buttons("Decks")
             return
-        rnd, _, cid = min(pending)
+        rnd, _, cid = min(pending, key=lambda item: (item[2] != preferred, item))
         self.current = cid
         self.buttons("Decks")
         if cid not in self.rows:
@@ -327,11 +366,9 @@ class Reader(QDialog):
             return
         if self.checkpoint.get(cid, (0, 1))[0] == 0:
             with closing(sqlite3.connect(self.dbpath, timeout=20)) as db, db:
-                db.execute(
-                    "INSERT INTO card_state VALUES(?,0,1,1,1) ON CONFLICT(card) DO UPDATE SET stage=1,dirty=1 WHERE stage=0",
-                    (cid,),
-                )
+                history.seen(db, cid, self.following)
             self.checkpoint[cid] = (1, rnd)
+        self.following = None
         counts = [0, 0, 0]
         for card in self.members:
             counts[self.checkpoint.get(card, (0, 1))[0]] += 1
@@ -365,15 +402,22 @@ class Reader(QDialog):
             return
         cid = self.current
         _, rnd = self.checkpoint[cid]
-        state = (2 if right else 1, rnd if right else rnd + 1)
         with closing(sqlite3.connect(self.dbpath, timeout=20)) as db, db:
-            db.execute(
-                "UPDATE card_state SET stage=?,round=?,dirty=1 WHERE card=? AND round=? AND stage<2",
-                (*state, cid, rnd),
-            )
+            self.following = history.grade(db, self.did, cid, rnd, right)
             actual = db.execute(
                 "SELECT stage,round FROM card_state WHERE card=?", (cid,)
             ).fetchone()
         self.checkpoint[cid] = actual
         self.advance()
+        self.later(lambda: exchange(self.dbpath, self.config), lambda _: None)
+
+    def undo(self):
+        if self.last_grade is None:
+            return
+        self.serial += 1
+        self.following = None
+        with closing(sqlite3.connect(self.dbpath, timeout=20)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            history.undo(db, self.did, self.last_grade, self.member_ids.__contains__)
+        self.refresh_progress(force=True)
         self.later(lambda: exchange(self.dbpath, self.config), lambda _: None)

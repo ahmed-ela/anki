@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		15580527ABB1D54DE370512C /* DeckOutline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15A00F40A3B2764DD8BF3F85 /* DeckOutline.swift */; };
+		36C52659D994C40C2984195B /* ReviewHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA4160B57817C7DA4DF6CB41 /* ReviewHistoryStore.swift */; };
 		377F6C694E812DC0F4DF1551 /* GoogleLogin.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFEB37ABF6D003979B00647E /* GoogleLogin.swift */; };
 		3A7BD8EBE7279A62A72303E6 /* Deck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34C7E99D7B6F43A2D694867A /* Deck.swift */; };
 		41348C21FC82F62CE1CAB718 /* SyncStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F35B952A0974AE3A1A91383 /* SyncStore.swift */; };
@@ -44,6 +45,7 @@
 		6626D3FD604C06DDD14D2B0A /* PracticeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PracticeUITests.swift; sourceTree = "<group>"; };
 		778DA7FFA30402998569FDE7 /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
 		7F5A3489D0032F50839704F4 /* CardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardView.swift; sourceTree = "<group>"; };
+		BA4160B57817C7DA4DF6CB41 /* ReviewHistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewHistoryStore.swift; sourceTree = "<group>"; };
 		DFEB37ABF6D003979B00647E /* GoogleLogin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleLogin.swift; sourceTree = "<group>"; };
 		E1F90DE443B3F83A3CCDB844 /* PracticeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PracticeApp.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -105,6 +107,7 @@
 				DFEB37ABF6D003979B00647E /* GoogleLogin.swift */,
 				55AF5BD1E0291806F477EBA9 /* IncrementalStore.swift */,
 				E1F90DE443B3F83A3CCDB844 /* PracticeApp.swift */,
+				BA4160B57817C7DA4DF6CB41 /* ReviewHistoryStore.swift */,
 				3E5DEE35936F5AEF878CB1B8 /* ReviewUndo.swift */,
 				1F35B952A0974AE3A1A91383 /* SyncStore.swift */,
 				5C4888B1B3D53224CDBAFC1B /* SyncViews.swift */,
@@ -208,6 +211,7 @@
 				377F6C694E812DC0F4DF1551 /* GoogleLogin.swift in Sources */,
 				6A64D95B13E196C61B2983D4 /* IncrementalStore.swift in Sources */,
 				FFDD7FA537C4BCA8BA6CF21A /* PracticeApp.swift in Sources */,
+				36C52659D994C40C2984195B /* ReviewHistoryStore.swift in Sources */,
 				5306E4959B1AC3722C942699 /* ReviewUndo.swift in Sources */,
 				41348C21FC82F62CE1CAB718 /* SyncStore.swift in Sources */,
 				BB015C4381160AB7035450E6 /* SyncViews.swift in Sources */,
@@ -267,7 +271,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 9;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -381,7 +385,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 9;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;

@@ -474,7 +474,7 @@ class Reviewer:
             ("ㅐ", self.onOptions),
             ("ㅑ", self.on_card_info),
             ("Ctrl+Alt+ㅑ", self.on_previous_card_info),
-            ("ㅕ", self.mw.undo),
+            ("ㅕ", self.undo_practice_answer),
         ]
 
     def _shortcutKeys(
@@ -508,7 +508,7 @@ class Reviewer:
             ("Ctrl+Alt+i", self.on_previous_card_info),
             ("1", lambda: self._answerCard(1)),
             ("2", lambda: self._answerCard(2)),
-            ("u", self.mw.undo),
+            ("u", self.undo_practice_answer),
             ("5", self.on_pause_audio),
             ("6", self.on_seek_backward),
             ("7", self.on_seek_forward),
@@ -546,12 +546,25 @@ class Reviewer:
         else:
             self._answerCard(self._defaultEase())
 
+    def undo_practice_answer(self, expected: str | None = None) -> None:
+        if self.session and (entry := expected or self.session.last_answer()):
+            if self.session.undo(entry):
+                self.nextCard()
+                self.mw.practice_sync.tick()
+
+    def _practice_undo_button(self) -> str:
+        if self.session and (entry := self.session.last_answer()):
+            return f"""<button title="U" onclick='pycmd("undoPractice:{entry}")'>Undo last answer</button>"""
+        return ""
+
     def _linkHandler(self, url: str) -> None:
         if url == "ans":
             self._getTypedAnswer()
         elif url.startswith("ease"):
             val: Literal[1, 2, 3, 4] = int(url[4:])  # type: ignore
             self._answerCard(val)
+        elif url.startswith("undoPractice:"):
+            self.undo_practice_answer(url.split(":", 1)[1])
         elif url == "edit":
             self.mw.onEditCurrent()
         elif url == "more":
@@ -719,6 +732,8 @@ timerStopped = false;
             tr.studying_show_answer(),
             self._remaining(),
         )
+        middle += self._practice_undo_button()
+        self.mw.update_undo_actions()
         # wrap it in a table so it has the same top margin as the ease buttons
         middle = (
             "<table cellpadding=0><tr><td class=stat2 align=center>%s</td></tr></table>"
@@ -731,7 +746,8 @@ timerStopped = false;
         self.bottom.web.eval("showQuestion(%s,%d);" % (json.dumps(middle), maxTime))
 
     def _showEaseButtons(self) -> None:
-        middle = self._answerButtons()
+        middle = self._answerButtons() + self._practice_undo_button()
+        self.mw.update_undo_actions()
         conf = self.mw.col.decks.config_dict_for_deck_id(self.card.current_deck_id())
         self.bottom.web.eval(
             f"showAnswer({json.dumps(middle)}, {json.dumps(conf['stopTimerOnAnswer'])});"

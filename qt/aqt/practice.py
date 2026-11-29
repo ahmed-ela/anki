@@ -12,6 +12,7 @@ from anki.cards import CardId
 from anki.collection import Collection
 from anki.decks import DeckId, DeckTreeNode
 from anki.utils import ids2str
+from aqt import practice_history as history
 
 
 def practice_cards(col: Collection, deck_id: DeckId) -> list[CardId]:
@@ -31,13 +32,17 @@ class PracticeCounts(NamedTuple):
 
 def open_practice_db(col: Collection) -> sqlite3.Connection:
     db = sqlite3.connect(Path(col.path).with_suffix(".practice.sqlite"))
-    if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
+    if db.execute("PRAGMA user_version").fetchone()[0] >= 3:
         return db
     try:
         with db:
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version >= 2:
+            if version >= 3:
+                return db
+            history.initialize(db)
+            if version == 2:
+                db.execute("PRAGMA user_version=3")
                 return db
             if version == 0:
                 db.execute("""CREATE TABLE IF NOT EXISTS pending (
@@ -71,7 +76,7 @@ def open_practice_db(col: Collection) -> sqlite3.Connection:
             db.execute(
                 "CREATE TABLE sync_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
             )
-            db.execute("PRAGMA user_version=2")
+            db.execute("PRAGMA user_version=3")
         return db
     except BaseException:
         db.close()
@@ -110,25 +115,36 @@ def deck_counts(col: Collection, tree: DeckTreeNode) -> dict[int, PracticeCounts
 
 
 def overview_counts(col: Collection) -> PracticeCounts:
-    cards = practice_cards(col, col.decks.get_current_id())
+    return overview_status(col)[0]
+
+
+def overview_status(col: Collection) -> tuple[PracticeCounts, str | None]:
+    deck = col.decks.get_current_id()
+    cards = set(practice_cards(col, deck))
     with closing(open_practice_db(col)) as db:
+        entry = history.head(db, deck, cards.__contains__)
         states = dict(db.execute("SELECT card, stage-1 FROM card_state WHERE stage>0"))
     counts = [0, 0, 0]
     for cid in cards:
         counts[states.get(cid, -1) + 1] += 1
-    return PracticeCounts(*counts)
+    return PracticeCounts(*counts), entry["id"] if entry else None
 
 
 class PracticeSession:
     """A local checkpoint, independent of the collection's scheduling data."""
 
-    def __init__(self, col: Collection, deck_id: DeckId) -> None:
+    def __init__(
+        self, col: Collection, deck_id: DeckId, *, restart_if_complete: bool = True
+    ) -> None:
         self.db = open_practice_db(col)
         self.deck_id = deck_id
+        self.following: str | None = None
         self.db.execute(
             "CREATE TEMP TABLE eligible (card INTEGER PRIMARY KEY, position INTEGER)"
         )
-        self._sync(practice_cards(col, deck_id), restart_if_complete=True)
+        self._sync(
+            practice_cards(col, deck_id), restart_if_complete=restart_if_complete
+        )
 
     def _sync(self, cards: list[CardId], *, restart_if_complete: bool) -> None:
         with self.db:
@@ -153,29 +169,39 @@ class PracticeSession:
 
     def mark_seen(self, card: CardId) -> None:
         with self.db:
-            self.db.execute(
-                """INSERT INTO card_state VALUES (?,0,1,1,1)
-                ON CONFLICT(card) DO UPDATE SET stage=1,dirty=1 WHERE stage=0""",
-                (card,),
-            )
+            history.seen(self.db, card, self.following)
+        self.following = None
+
+    def eligible(self, card: int) -> bool:
+        return (
+            self.db.execute("SELECT 1 FROM eligible WHERE card=?", (card,)).fetchone()
+            is not None
+        )
+
+    def last_answer(self) -> str | None:
+        entry = history.head(self.db, self.deck_id, self.eligible)
+        return entry["id"] if entry else None
+
+    def undo(self, expected: str) -> bool:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.following = None
+            return history.undo(self.db, self.deck_id, expected, self.eligible)
 
     def current(self) -> tuple[CardId, int] | None:
-        return self.db.execute("""SELECT e.card,coalesce(s.round,1) AS visit FROM eligible e
+        return self.db.execute(
+            """SELECT e.card,coalesce(s.round,1) AS visit FROM eligible e
             LEFT JOIN card_state s ON s.card=e.card WHERE coalesce(s.stage,0)<2
-            ORDER BY visit, e.position LIMIT 1""").fetchone()
+            ORDER BY e.card=? DESC,visit,e.position LIMIT 1""",
+            (history.restored_card(self.db, self.deck_id),),
+        ).fetchone()
 
     def answer(self, card: CardId, pass_number: int, *, right: bool) -> None:
         with self.db:
-            self.db.execute(
-                """INSERT INTO card_state VALUES (?,0,?,?,1)
-                ON CONFLICT(card) DO UPDATE SET stage=excluded.stage,round=excluded.round,dirty=1
-                WHERE stage<2 AND round=?""",
-                (
-                    card,
-                    2 if right else 1,
-                    pass_number if right else pass_number + 1,
-                    pass_number,
-                ),
+            # Some add-ons submit an answer without showing the front first.
+            history.seen(self.db, card)
+            self.following = history.grade(
+                self.db, self.deck_id, card, pass_number, right
             )
 
     def discard(self, card: CardId) -> None:

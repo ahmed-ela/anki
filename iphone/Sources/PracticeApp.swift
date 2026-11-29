@@ -166,7 +166,6 @@ struct SessionView: View {
     let entry: DeckEntry
     @State private var deck: Deck?
     @State private var pass: Pass?
-    @State private var lastGrade: (id: UUID, pass: Pass)?
     @State private var checkpoint: Checkpoint?
     @State private var showingAnswer = false
     @State private var ordinal = 0
@@ -174,11 +173,11 @@ struct SessionView: View {
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
 
-    private func display(_ state: Pass, answer: Bool, save: Bool = false) throws {
+    private func display(_ state: Pass, answer: Bool) throws {
         var next = state
         let face = next.finished ? nil : try deck?.card(at: next.cards[next.index], answer: answer)
         if face != nil { next.currentShown = true }
-        if !answer || save { try checkpoint?.save(next) }
+        if !answer { try checkpoint?.save(next) }
         if let face { (ordinal, html) = face }
         showingAnswer = answer
         pass = next
@@ -191,7 +190,6 @@ struct SessionView: View {
             checkpoint = state
             let next = again ? Pass(count: entry.count) : try state.load(count: entry.count)
             try display(next, answer: false)
-            lastGrade = nil
         } catch { self.error = error.localizedDescription }
     }
 
@@ -201,15 +199,14 @@ struct SessionView: View {
         do {
             next.grade(right: right)
             try display(next, answer: false)
-            lastGrade = (UUID(), previous)
         } catch { self.error = error.localizedDescription }
     }
 
     private func undo() {
-        guard let previous = lastGrade else { return }
+        guard var previous = pass, previous.history?.last != nil else { return }
         do {
-            try display(previous.pass, answer: true, save: true)
-            lastGrade = nil
+            try previous.undo(count: entry.count)
+            try display(previous, answer: false)
         } catch { self.error = error.localizedDescription }
     }
 
@@ -255,7 +252,7 @@ struct SessionView: View {
         .buttonStyle(.borderedProminent)
         .navigationTitle(entry.title)
         .navigationBarTitleDisplayMode(.inline)
-        .reviewUndo(lastGrade?.id, perform: undo)
+        .reviewUndo(pass?.history?.last?.id, perform: undo)
         .onAppear { if deck == nil { start() } }
         .alert("Couldn’t continue practice", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("Back to decks") { dismiss() }

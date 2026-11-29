@@ -25,21 +25,6 @@ struct SyncedCard: Equatable {
   let round: Int
 }
 
-/// Undo uses the existing per-card sync epoch to supersede an already uploaded grade.
-struct GradeUndo {
-  struct Change {
-    let card: Int64
-    let epoch: Int64
-    let roundBefore: Int64
-    let stageAfter: Int64
-    let roundAfter: Int64
-  }
-
-  let id = UUID()
-  let answer: Change
-  var newlySeen: Change?
-}
-
 final class SyncDatabase {
   let folder: URL
   var db: OpaquePointer?
@@ -62,6 +47,7 @@ final class SyncDatabase {
     )
     try execute("CREATE INDEX IF NOT EXISTS dirty_cards ON states(card) WHERE dirty=1")
     try execute("CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value TEXT)")
+    try initializeHistory()
     if FileManager.default.fileExists(atPath: catalog.path) { try attach() }
   }
 
@@ -156,13 +142,14 @@ final class SyncDatabase {
   }
 
   func next(_ deck: Int64) throws -> SyncedCard? {
+    let preferred = try restoredCard(in: deck)
     if incremental {
       return try query(
         """
         SELECT m.card,CASE WHEN b.version>=m.version THEN b.pos ELSE -1 END,coalesce(s.round,1) AS visit
         FROM catalog.listing m LEFT JOIN states s ON s.card=m.card LEFT JOIN catalog.bodies b ON b.id=m.card
-        WHERE m.deck=? AND coalesce(s.stage,0)<2 ORDER BY visit,m.rank LIMIT 1
-        """, [deck]
+        WHERE m.deck=? AND coalesce(s.stage,0)<2 ORDER BY m.card=? DESC,visit,m.rank LIMIT 1
+        """, [deck,preferred]
       ) { r in
         SyncedCard(
           id: sqlite3_column_int64(r, 0), position: Int(sqlite3_column_int64(r, 1)),
@@ -172,8 +159,8 @@ final class SyncDatabase {
     return try query(
       """
       SELECT m.card,m.position,coalesce(s.round,1) AS visit FROM catalog.members m LEFT JOIN states s ON m.card=s.card
-      WHERE m.deck=? AND coalesce(s.stage,0)<2 ORDER BY visit,m.position LIMIT 1
-      """, [deck]
+      WHERE m.deck=? AND coalesce(s.stage,0)<2 ORDER BY m.card=? DESC,visit,m.position LIMIT 1
+      """, [deck,preferred]
     ) { row in
       SyncedCard(
         id: sqlite3_column_int64(row, 0), position: Int(sqlite3_column_int64(row, 1)),
@@ -193,36 +180,6 @@ final class SyncDatabase {
       return GradeUndo.Change(card: card.id, epoch: sqlite3_column_int64(row, 0),
                               roundBefore: round, stageAfter: 1, roundAfter: round)
     }.first
-  }
-  func grade(_ card: SyncedCard, right: Bool) throws -> GradeUndo? {
-    let round = Int64(card.round)
-    let stage: Int64 = right ? 2 : 1
-    let nextRound = right ? round : round + 1
-    return try query(
-      "UPDATE states SET stage=?,round=?,dirty=1 WHERE card=? AND stage=1 AND round=? RETURNING epoch",
-      [stage, nextRound, card.id, round]
-    ) { row in
-      GradeUndo(answer: .init(card: card.id, epoch: sqlite3_column_int64(row, 0),
-                             roundBefore: round, stageAfter: stage, roundAfter: nextRound))
-    }.first
-  }
-  func undo(_ grade: GradeUndo) throws -> Bool {
-    func restore(_ change: GradeUndo.Change, to stage: Int64) throws -> Bool {
-      try execute(
-        """
-        UPDATE states SET epoch=epoch+1,stage=?,round=?,dirty=1
-        WHERE card=? AND epoch=? AND stage=? AND round=?
-        """, [stage, change.roundBefore, change.card, change.epoch, change.stageAfter, change.roundAfter])
-      return sqlite3_changes(db) == 1
-    }
-    var restored = false
-    try transaction {
-      restored = try restore(grade.answer, to: 1)
-      if restored, let reveal = grade.newlySeen {
-        _ = try restore(reveal, to: 0)
-      }
-    }
-    return restored
   }
   func restart(_ deck: Int64) throws {
     try execute(
@@ -268,7 +225,7 @@ final class SyncDatabase {
       JOIN catalog.cards c ON c.position=o.position
       JOIN legacy.cards l ON l.position=o.legacy_pos
       WHERE l.question=c.question AND l.answer=c.answer AND l.ordinal=c.ordinal
-      ORDER BY o.position
+      ORDER BY o.legacy_pos
       """, [scope]
     ) { sqlite3_column_int64($0, 0) }
     guard ids.count == entry.count, try counts(scope).total == entry.count else {
@@ -276,9 +233,17 @@ final class SyncDatabase {
       return false
     }
     let checkpoint = try Checkpoint(for: entry)
+    let saved = FileManager.default.fileExists(atPath: checkpoint.url.path) ? try checkpoint.load(count: entry.count) : nil
+    if saved?.history?.isEmpty == false {
+      // Independently studied copies have distinct undo histories. Keep the snapshot selectable.
+      let members = incremental ? "catalog.listing" : "catalog.members"
+      if try !query("SELECT 1 FROM states JOIN \(members) m USING(card) WHERE m.deck=? AND (stage>0 OR epoch>0) LIMIT 1", [scope], read: { _ in true }).isEmpty {
+        try setMeta(key,revision)
+        return false
+      }
+    }
     try transaction {
-      if FileManager.default.fileExists(atPath: checkpoint.url.path) {
-        let pass = try checkpoint.load(count: entry.count)
+      if let pass = saved {
         let misses = Set(pass.misses)
         let pending = Set(pass.cards.dropFirst(pass.index))
         for (index, cid) in ids.enumerated() {
@@ -302,6 +267,7 @@ final class SyncDatabase {
             WHERE epoch=0 AND (excluded.stage>stage OR excluded.round>round)
             """, [cid, stage, round])
         }
+        if pass.history?.isEmpty == false { try importHistory(pass, cards: ids, scope: scope) }
       }
       try setMeta(key, "adopted")
     }
@@ -331,7 +297,7 @@ final class SyncDatabase {
     }
     return changed
   }
-  func merge(_ page: ProgressPage, sent: [[Int64]]) throws -> Bool {
+  func merge(_ page: ProgressPage, sent: [[Int64]], history: [GradeUndo]) throws -> Bool {
     var changed = false
     try transaction {
       for row in sent {
@@ -339,6 +305,10 @@ final class SyncDatabase {
           "UPDATE states SET dirty=0 WHERE card=? AND epoch=? AND stage=? AND round=?", row)
       }
       changed = try mergeRows(page.rows)
+      if let cursor = page.historyCursor, let incoming = page.history {
+        changed = try mergeHistory(incoming,sent: history) || changed
+        try setMeta("historyCursor",String(cursor))
+      }
       try setMeta("cursor", String(page.cursor))
     }
     return changed
@@ -346,6 +316,9 @@ final class SyncDatabase {
 }
 
 struct ProgressPage: Decodable {
+  let history: [GradeUndo]?
+  let historyCursor: Int64?
+  let historyMore: Bool?
   let rows: [[Int64]]
   let cursor: Int64
   let more: Bool
@@ -356,6 +329,8 @@ private struct AccountSession: Decodable {
   let token: String
 }
 private struct ProgressUpload: Encodable {
+  let history: [GradeUndo]
+  let historyCursor: Int64
   let rows: [[Int64]]
   let cursor: Int64
 }
@@ -517,7 +492,8 @@ final class SyncStore: ObservableObject {
       var changed = false
       repeat {
         let batch = TimingProbe.enabled ? [] : try store.outgoing()
-        let upload = try ProgressUpload(rows: batch, cursor: Int64(store.meta("cursor")) ?? 0)
+        let receipts = TimingProbe.enabled ? [] : try store.outgoingHistory()
+        let upload = try ProgressUpload(history: receipts, historyCursor: Int64(store.meta("historyCursor")) ?? 0, rows: batch, cursor: Int64(store.meta("cursor")) ?? 0)
         let req = request(
           credentials.server, "v1/progress", token: credentials.token,
           data: try JSONEncoder().encode(upload))
@@ -525,8 +501,8 @@ final class SyncStore: ObservableObject {
         guard self.credentials?.token == credentials.token else { return }
         _ = try check(response)
         let page = try JSONDecoder().decode(ProgressPage.self, from: data)
-        if try store.merge(page, sent: batch) { changed = true }
-        if !page.more && batch.count < 1000 { break }
+        if try store.merge(page, sent: batch, history: receipts) { changed = true }
+        if !page.more && batch.count < 1000 && page.historyMore != true && (receipts.count < 100 || page.historyCursor == nil) { break }
       } while true
       if changed {
         change += 1

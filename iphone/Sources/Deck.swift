@@ -101,6 +101,13 @@ struct Pass: Codable {
     var index = 0
     var misses: [Int] = []
     var number = 1
+    struct Answer: Codable {
+        let id: UUID
+        let right: Bool
+        let pass: Int
+        let completedCards: [Int]?
+    }
+    var history: [Answer]?
     // Older checkpoints only recorded grades.
     var currentShown: Bool?
 
@@ -114,6 +121,9 @@ struct Pass: Codable {
     }
 
     mutating func grade(right: Bool) {
+        if history == nil { history = [] }
+        history?.append(Answer(id: UUID(), right: right, pass: number,
+                               completedCards: index + 1 == cards.count ? cards : nil))
         currentShown = false
         if !right { misses.append(cards[index]) }
         index += 1
@@ -123,6 +133,22 @@ struct Pass: Codable {
             index = 0
             if !finished { number += 1 }
         }
+    }
+    mutating func undo(count: Int) throws {
+        guard let answer = history?.popLast() else { return }
+        if let completed = answer.completedCards {
+            misses = cards
+            cards = completed
+            index = cards.count
+        }
+        guard cards.indices.contains(index - 1), (0..<count).contains(cards[index - 1]),
+              answer.right || misses.last == cards[index - 1] else {
+            throw PracticeError("This saved answer could not be restored.")
+        }
+        index -= 1
+        if !answer.right { misses.removeLast() }
+        number = answer.pass
+        currentShown = true
     }
 }
 
