@@ -20,6 +20,7 @@ import google_login
 
 ROOT = Path(os.environ.get("DONKIE_DATA", "/data"))
 MAX_PACKAGE = 3 * 1024**3
+MAX_STORAGE = int(os.environ.get("DONKIE_MAX_STORAGE_BYTES", 12 * 1024**3))
 PAGE = 1000
 upload_lock = threading.Lock()
 
@@ -284,7 +285,13 @@ class API(BaseHTTPRequestHandler):
                 raise Problem(409, "Publish the practice library first.")
             if self.headers.get("If-Match") != (old or "") and (native or old != sha):
                 raise Problem(409, "Library changed. Sync again.")
-            if shutil.disk_usage(folder).free < size + 512 * 1024**2:
+            # Local-path volumes can share the host filesystem with other pods.
+            # Serialize admission with publication so concurrent uploads share one budget.
+            used = sum(p.stat().st_size for p in ROOT.rglob("*") if p.is_file())
+            if (
+                used + size > MAX_STORAGE
+                or shutil.disk_usage(folder).free < size + 512 * 1024**2
+            ):
                 raise Problem(507, "Insufficient storage")
             with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
                 tmp = Path(f.name)

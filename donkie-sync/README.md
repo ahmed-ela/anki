@@ -24,4 +24,4 @@ kubectl -n donkie-sync exec deploy/edge -c edge -- tailscale --socket=/tmp/tails
 
 In **Tools → Sign in with Google** on the Mac, choose the account that owns the collection. For an existing cloud collection, use an empty profile on a new Mac. Select the same account on the phone. The first download includes offline media. A Mac profile stays bound to its original library when signed out. Sign in from a separate profile to use another account.
 
-The two persistent volumes contain the library and Tailscale node state. Both must survive pod replacement. The manifest requests storage from the cluster’s default storage class. The HTTP health check is public. Access to library content and progress requires a bearer token.
+The two persistent volumes contain the library and Tailscale node state. Both must survive pod replacement. The manifest requests 12 GiB from the default storage class. The service enforces the same upload budget on shared local-path storage. Set `DONKIE_MAX_STORAGE_BYTES` to match a different volume size. The HTTP health check is public. Access to library content and progress requires a bearer token.
