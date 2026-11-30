@@ -64,17 +64,37 @@ struct CardView: UIViewRepresentable {
     let deck: Deck
     let html: String
     let ordinal: Int
+    let faceID: String
+    let onStudyTap: (Bool) -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.onReviewShake) private var onReviewShake
 
-    final class Coordinator {
+    final class Coordinator: NSObject, WKScriptMessageHandler {
         var previous: String?
+        var activeFace: String?
+        var onStudyTap: ((Bool) -> Void)?
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any],
+                  let face = body["face"] as? String, face == activeFace,
+                  let right = body["right"] as? Bool else { return }
+            activeFace = nil
+            onStudyTap?(right)
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> PracticeWebView {
         let config = WKWebViewConfiguration()
+        if let url = Bundle.main.url(forResource: "study-tap", withExtension: "js"),
+           let script = try? String(contentsOf: url, encoding: .utf8) {
+            let world = WKContentWorld.defaultClient
+            config.userContentController.add(context.coordinator, contentWorld: world, name: "studyTap")
+            config.userContentController.addUserScript(WKUserScript(
+                source: script + "\ninstallStudyTaps((face, right) => window.webkit.messageHandlers.studyTap.postMessage({face, right}));",
+                injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world))
+        }
         let handler = MediaHandler(deck: deck)
         config.setURLSchemeHandler(handler, forURLScheme: "ankipractice")
         config.websiteDataStore = .nonPersistent()
@@ -88,6 +108,7 @@ struct CardView: UIViewRepresentable {
 
     func updateUIView(_ view: PracticeWebView, context: Context) {
         view.onReviewShake = onReviewShake
+        context.coordinator.onStudyTap = onStudyTap
         let dark = scheme == .dark
         let math = html.contains(#"\("#) || html.contains(#"\["#)
         let scripts = math ? """
@@ -101,10 +122,11 @@ struct CardView: UIViewRepresentable {
         <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ankipractice: data:; media-src ankipractice: data:; font-src ankipractice: data:; style-src ankipractice: 'unsafe-inline'; script-src ankipractice: 'unsafe-inline'; connect-src 'none'; form-action 'none'; frame-src 'none'; base-uri 'none'">
         <style>body{font:-apple-system-body;padding:12px;margin:0;color:\(dark ? "white" : "black")}img,video,svg{max-width:100%;height:auto}pre{white-space:pre-wrap}</style>\(scripts)</head>
-        <body class="card card\(ordinal + 1) mobile iphone \(dark ? "nightMode night_mode" : "")">\(reviewer)<main id="qa">\(html)</main>\(typeset)</body></html>
+        <body data-donkie-face="\(faceID)" class="card card\(ordinal + 1) mobile iphone \(dark ? "nightMode night_mode" : "")">\(reviewer)<main id="qa">\(html)</main>\(typeset)</body></html>
         """
         guard page != context.coordinator.previous else { return }
         context.coordinator.previous = page
+        context.coordinator.activeFace = faceID
         view.loadHTMLString(page, baseURL: URL(string: "ankipractice://deck/"))
     }
 }

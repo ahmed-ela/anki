@@ -4,6 +4,8 @@ On the Mac, choose **Tools → Sign in with Google**. On the iPhone, tap **Sign 
 
 Tap the arrow beside a parent deck to show or hide its subdecks. Tap a deck name to study it, including its descendants. Search finds decks inside collapsed branches.
 
+Tap anywhere in the study area to reveal the answer. Once it is visible, tap the left half for **Wrong** or the right half for **Right**. The same gestures work with a mouse on Mac. Card controls, scrolling, and the grading buttons remain available.
+
 Create and edit decks on the Mac. The Mac publishes active cards, subdecks and their local media to the account’s library. Both devices exchange practice progress automatically while open. To sync immediately, choose **Tools → Sync donkie now** on the Mac or tap **Sync now** on the iPhone.
 
 **New** counts unseen cards, **Learning** counts cards seen and still in progress, and **Done** counts cards marked correct. **Wrong** moves a card to the next pass. **Right** completes it for this session. You finish the whole first pass before any misses return. Shake your iPhone or tap the undo arrow to return directly to the previous question. Undo remembers successive answers separately for each deck, including after relaunch. Synced decks share their history with your Mac, and offline imports save it on this iPhone. Starting the deck again after completion resets its counts on both devices.

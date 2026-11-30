@@ -19,12 +19,17 @@ from aqt import colors
 from aqt import practice_history as history
 from aqt.practice_delta import api
 from aqt.practice_sync import exchange
+from aqt.practice_taps import STUDY_TAPS
 from aqt.qt import (
+    QApplication,
     QDialog,
+    QFile,
     QHBoxLayout,
     QHeaderView,
+    QIODevice,
     QLabel,
     QLineEdit,
+    QObject,
     QPushButton,
     QSettings,
     Qt,
@@ -32,9 +37,12 @@ from aqt.qt import (
     QTreeWidgetItem,
     QUrl,
     QVBoxLayout,
+    QWebChannel,
     QWebEnginePage,
     QWebEngineProfile,
+    QWebEngineScript,
     QWebEngineView,
+    pyqtSlot,
 )
 from aqt.theme import theme_manager
 
@@ -118,6 +126,18 @@ class DeckTree(QTreeWidget):
             super().keyPressEvent(event)
 
 
+class StudyTapBridge(QObject):
+    """Expose only the current card tap to the isolated WebEngine script."""
+
+    def __init__(self, reader):
+        super().__init__(reader)
+        self.reader = reader
+
+    @pyqtSlot(str, bool)
+    def tap(self, face, right):
+        self.reader.study_tap(face, right)
+
+
 class Reader(QDialog):
     def __init__(self, manager, path):
         super().__init__(manager.mw)
@@ -130,6 +150,8 @@ class Reader(QDialog):
         self.serial = 0
         self.did = None
         self.current = None
+        self.tap_face = None
+        self.tap_start = None
         self.rows = {}
         self.members = []
         self.member_ids: set[int] = set()
@@ -149,6 +171,7 @@ class Reader(QDialog):
         self.profile = QWebEngineProfile(self)
         self.web = QWebEngineView(self)
         self.web.setPage(QWebEnginePage(self.profile, self.web))
+        self.install_taps()
         self.layout_.addWidget(self.web)
         row = QHBoxLayout()
         row.setSpacing(self.layout_.spacing())
@@ -187,6 +210,56 @@ class Reader(QDialog):
         self.finished.connect(self.stop)
         self.start_media()
         self.index()
+
+    def install_taps(self):
+        channel = QWebChannel(self.web)
+        self.tap_bridge = StudyTapBridge(self)
+        channel.registerObject("study", self.tap_bridge)
+        world = QWebEngineScript.ScriptWorldId.ApplicationWorld
+        self.web.page().setWebChannel(channel, world.value)
+        source = QFile(":/qtwebchannel/qwebchannel.js")
+        if not source.open(QIODevice.OpenModeFlag.ReadOnly):
+            raise RuntimeError("Could not load the Qt web channel.")
+        client = source.readAll().data().decode("utf-8")
+        source.close()
+        script = QWebEngineScript()
+        script.setWorldId(world)
+        script.setInjectionPoint(QWebEngineScript.InjectionPoint.DocumentReady)
+        script.setRunsOnSubFrames(False)
+        script.setSourceCode(
+            client
+            + "\n"
+            + STUDY_TAPS
+            + "\nnew QWebChannel(qt.webChannelTransport, channel => installStudyTaps((face, right) => channel.objects.study.tap(face, right)));"
+        )
+        self.web.page().scripts().insert(script)
+
+    def study_tap(self, face, right):
+        if not face or face != self.tap_face or not self.alive or self.current is None:
+            return
+        if self.controls["Show answer"].isVisible():
+            self.reveal()
+        elif self.controls["Right"].isVisible():
+            self.grade(right)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.tap_start = (event.position(), self.tap_face)
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        start, self.tap_start = self.tap_start, None
+        if (
+            start
+            and event.button() == Qt.MouseButton.LeftButton
+            and not event.modifiers()
+        ):
+            point, face = start
+            if (
+                event.position() - point
+            ).manhattanLength() < QApplication.startDragDistance():
+                self.study_tap(face, event.position().x() >= self.width() / 2)
+        super().mouseReleaseEvent(event)
 
     def start_media(self):
         # The web view receives only this ephemeral read-only resource origin.
@@ -283,6 +356,7 @@ class Reader(QDialog):
         self.serial += 1
         self.did = None
         self.current = None
+        self.tap_face = None
         self.label.setText("Choose a deck")
         self.label.show()
         self.footer.clear()
@@ -307,6 +381,7 @@ class Reader(QDialog):
             return
         self.serial += 1
         self.did = did
+        self.tap_face = None
         self.following = self.last_grade = None
         self.members = []
         self.member_ids.clear()
@@ -361,6 +436,7 @@ class Reader(QDialog):
             self.advance()
 
     def advance(self):
+        self.tap_face = None
         pending = [
             (self.checkpoint.get(cid, (0, 1))[1], rank, cid)
             for rank, cid in enumerate(self.members)
@@ -410,6 +486,7 @@ class Reader(QDialog):
 
     def display(self, answer):
         _, _, ordinal, q, a = self.rows[self.current]
+        self.tap_face = f"{self.did}:{self.current}:{self.checkpoint[self.current][1]}:{int(answer)}"
         markup = a if answer else q
         scripts = ""
         if r"\(" in markup or r"\[" in markup:
@@ -418,7 +495,7 @@ class Reader(QDialog):
             scripts += '<script src="_anki/js/reviewer.js"></script>'
         policy = "default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; media-src 'self' data:; font-src 'self' data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"
         self.web.setHtml(
-            f'<meta http-equiv="Content-Security-Policy" content="{html.escape(policy, quote=True)}">{scripts}<body class="card card{ordinal + 1}"><main id="qa">{markup}</main></body>',
+            f'<meta http-equiv="Content-Security-Policy" content="{html.escape(policy, quote=True)}">{scripts}<body data-donkie-face="{self.tap_face}" class="card card{ordinal + 1}"><main id="qa">{markup}</main></body>',
             QUrl(self.origin),
         )
 

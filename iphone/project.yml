@@ -12,7 +12,10 @@ targets:
   AnkiPractice:
     type: application
     platform: iOS
-    sources: [Sources]
+    sources:
+      - Sources
+      - path: ../qt/aqt/study-tap.js
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ahmedelamin.anki.wholedeck

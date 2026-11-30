@@ -2,6 +2,42 @@ import SQLite3
 import XCTest
 
 final class PracticeUITests: XCTestCase {
+    private func tapCard(_ app: XCUIApplication, right: Bool) {
+        app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.8 : 0.2, dy: 0.55)).tap()
+    }
+
+    func testTapToRevealAndGrade() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.open(try makeDeck(firstQuestion: "<button>Hint</button><p>Card 1</p><div style=height:140vh></div>"))
+        let show = app.buttons["Show answer"], wrong = app.buttons["Wrong"]
+        XCTAssertTrue(show.waitForExistence(timeout: 10))
+        app.webViews.buttons["Hint"].tap()
+        XCTAssertTrue(show.exists)
+        app.webViews.firstMatch.swipeUp()
+        XCTAssertTrue(show.exists)
+        tapCard(app, right: false)
+        XCTAssertTrue(app.webViews.staticTexts["Answer 1"].waitForExistence(timeout: 5))
+        tapCard(app, right: false)
+        XCTAssertTrue(app.webViews.staticTexts["Card 2"].waitForExistence(timeout: 5))
+        tapCard(app, right: true)
+        XCTAssertTrue(app.webViews.staticTexts["Answer 2"].waitForExistence(timeout: 5))
+        tapCard(app, right: true)
+        XCTAssertTrue(app.webViews.staticTexts["Card 3"].waitForExistence(timeout: 5))
+        app.staticTexts["Card 3 of 3"].tap()
+        XCTAssertTrue(wrong.waitForExistence(timeout: 5))
+        app.buttons["Right"].tap()
+        XCTAssertTrue(app.staticTexts["Pass 2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.webViews.staticTexts["Card 1"].exists)
+        show.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Answer 1"].waitForExistence(timeout: 5))
+        tapCard(app, right: true)
+        XCTAssertTrue(app.staticTexts["Deck complete"].waitForExistence(timeout: 5))
+        app.buttons["Undo last answer"].tap()
+        XCTAssertTrue(show.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.webViews.staticTexts["Card 1"].waitForExistence(timeout: 5))
+    }
+
     func testWholeDeckMissesAndResume() throws {
         let app = XCUIApplication()
         let fixture = try makeDeck()
@@ -132,8 +168,9 @@ final class PracticeUITests: XCTestCase {
         XCTAssertTrue(show.exists)
         XCTAssertFalse(app.alerts.firstMatch.exists)
         if mode == "gradeOnPhone" {
-            show.tap()
-            app.buttons["Wrong"].tap()
+            tapCard(app, right: true)
+            XCTAssertTrue(app.webViews.staticTexts["Sync answer 1"].waitForExistence(timeout: 8))
+            tapCard(app, right: false)
             XCTAssertTrue(show.waitForExistence(timeout: 10))
         }
         app.navigationBars.buttons.element(boundBy: 0).tap()
@@ -322,7 +359,7 @@ final class PracticeUITests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["Updated without a collection download"].waitForExistence(timeout:8))
     }
 
-    private func makeDeck(title: String? = nil) throws -> URL {
+    private func makeDeck(title: String? = nil, firstQuestion: String = "Card 1") throws -> URL {
         let id = UUID().uuidString
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(id + ".ankipractice")
         var db: OpaquePointer?
@@ -336,7 +373,7 @@ final class PracticeUITests: XCTestCase {
         INSERT INTO deck VALUES ('\(deckName)', '\(id)');
         CREATE TABLE cards (position INTEGER PRIMARY KEY, ordinal INTEGER, question TEXT, answer TEXT);
         CREATE TABLE media (name TEXT PRIMARY KEY, data BLOB);
-        INSERT INTO cards VALUES (0,0,'Card 1','Answer 1'),(1,0,'Card 2','Answer 2'),(2,0,'Card 3','Answer 3');
+        INSERT INTO cards VALUES (0,0,'\(firstQuestion.replacingOccurrences(of: "'", with: "''"))','Answer 1'),(1,0,'Card 2','Answer 2'),(2,0,'Card 3','Answer 3');
         """
         guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
         return url

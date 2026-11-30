@@ -19,6 +19,7 @@
 		BB015C4381160AB7035450E6 /* SyncViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C4888B1B3D53224CDBAFC1B /* SyncViews.swift */; };
 		C8F6454CC2167EE7EBA23255 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 611FAF42F933889BE2616832 /* Assets.xcassets */; };
 		DC8396A5989BD6BDD6806775 /* PracticeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6626D3FD604C06DDD14D2B0A /* PracticeUITests.swift */; };
+		E38F977CB1573890E96AB3BF /* study-tap.js in Resources */ = {isa = PBXBuildFile; fileRef = AA4AF30438CC09809545FCCB /* study-tap.js */; };
 		FFDD7FA537C4BCA8BA6CF21A /* PracticeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1F90DE443B3F83A3CCDB844 /* PracticeApp.swift */; };
 /* End PBXBuildFile section */
 
@@ -45,6 +46,7 @@
 		6626D3FD604C06DDD14D2B0A /* PracticeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PracticeUITests.swift; sourceTree = "<group>"; };
 		778DA7FFA30402998569FDE7 /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
 		7F5A3489D0032F50839704F4 /* CardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CardView.swift; sourceTree = "<group>"; };
+		AA4AF30438CC09809545FCCB /* study-tap.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "study-tap.js"; sourceTree = "<group>"; };
 		BA4160B57817C7DA4DF6CB41 /* ReviewHistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewHistoryStore.swift; sourceTree = "<group>"; };
 		C83EF0C9A27BACA812FB6F80 /* donkie.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = donkie.xcconfig; sourceTree = "<group>"; };
 		DFEB37ABF6D003979B00647E /* GoogleLogin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleLogin.swift; sourceTree = "<group>"; };
@@ -66,6 +68,7 @@
 		02CF367BAC50F721588B9E99 = {
 			isa = PBXGroup;
 			children = (
+				D512AB62C91F7175748199CC /* aqt */,
 				D707FDC9C798C0ED7A4CBB31 /* installer */,
 				B30600F2EDBB673381220FC6 /* Sources */,
 				66982BE54FE37CBC42BB973A /* UITests */,
@@ -115,6 +118,15 @@
 				5C4888B1B3D53224CDBAFC1B /* SyncViews.swift */,
 			);
 			path = Sources;
+			sourceTree = "<group>";
+		};
+		D512AB62C91F7175748199CC /* aqt */ = {
+			isa = PBXGroup;
+			children = (
+				AA4AF30438CC09809545FCCB /* study-tap.js */,
+			);
+			name = aqt;
+			path = ../qt/aqt;
 			sourceTree = "<group>";
 		};
 		D707FDC9C798C0ED7A4CBB31 /* installer */ = {
@@ -206,6 +218,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				C8F6454CC2167EE7EBA23255 /* Assets.xcassets in Resources */,
+				E38F977CB1573890E96AB3BF /* study-tap.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

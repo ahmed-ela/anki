@@ -35,6 +35,7 @@ from aqt.operations.scheduling import (
 )
 from aqt.operations.tag import add_tags_to_notes, remove_tags_from_notes
 from aqt.practice import PracticeSession, practice_cards
+from aqt.practice_taps import STUDY_TAPS
 from aqt.profiles import VideoDriver
 from aqt.qt import *
 from aqt.sound import av_player, play_clicked_audio, record_audio
@@ -276,6 +277,17 @@ class Reviewer:
             js=["js/vendor/jquery.min.js", "js/reviewer-bottom.js"],
             context=ReviewerBottomBar(self),
         )
+        for web in (self.web, self.bottom.web):
+            web.eval(
+                STUDY_TAPS
+                + "\ninstallStudyTaps((face, right) => pycmd('studyTap:' + face + ':' + Number(right)));"
+            )
+
+    def _tap_face(self) -> str:
+        return f"{self.card.id}:{self.pass_number}:{self.state}" if self.card else ""
+
+    def _tap_marker(self) -> str:
+        return f'<span hidden data-donkie-face="{self._tap_face()}"></span>'
 
     # Showing the question
     ##########################################################################
@@ -304,6 +316,7 @@ class Reviewer:
         # render & update bottom
         q = self._mungeQA(q)
         q = gui_hooks.card_will_show(q, c, "reviewQuestion")
+        q += self._tap_marker()
 
         bodyclass = theme_manager.body_classes_for_card_ord(c.ord)
         a = self.mw.col.media.escape_media_filenames(c.answer())
@@ -392,6 +405,7 @@ class Reviewer:
         av_player.play_tags(sounds)
         a = self._mungeQA(a)
         a = gui_hooks.card_will_show(a, c, "reviewAnswer")
+        a += self._tap_marker()
         # render and update bottom
         self.web.eval(f"_showAnswer({json.dumps(a)});")
         self._showEaseButtons()
@@ -558,7 +572,19 @@ class Reviewer:
         return ""
 
     def _linkHandler(self, url: str) -> None:
-        if url == "ans":
+        if url.startswith("studyTap:"):
+            face, _, side = url.removeprefix("studyTap:").rpartition(":")
+            if (
+                self.mw.state == "review"
+                and self.card
+                and face == self._tap_face()
+                and side in ("0", "1")
+            ):
+                if self.state == "question":
+                    self._getTypedAnswer()
+                elif self.state == "answer":
+                    self._answerCard(2 if side == "1" else 1)
+        elif url == "ans":
             self._getTypedAnswer()
         elif url.startswith("ease"):
             val: Literal[1, 2, 3, 4] = int(url[4:])  # type: ignore
@@ -685,7 +711,17 @@ class Reviewer:
         return self.mw.col.extract_cloze_for_typing(txt, idx) or None
 
     def _getTypedAnswer(self) -> None:
-        self.web.evalWithCallback("getTypedAnswer();", self._onTypedAnswer)
+        face = self._tap_face()
+
+        def reveal(val: Any) -> None:
+            if (
+                self.mw.state == "review"
+                and self.state == "question"
+                and face == self._tap_face()
+            ):
+                self._onTypedAnswer(val)
+
+        self.web.evalWithCallback("getTypedAnswer();", reveal)
 
     def _onTypedAnswer(self, val: None) -> None:
         self.typedAnswer = val or ""
@@ -740,7 +776,7 @@ timerStopped = false;
             tr.studying_show_answer(),
             self._remaining(),
         )
-        middle += self._practice_undo_button()
+        middle += self._practice_undo_button() + self._tap_marker()
         self.mw.update_undo_actions()
         # wrap it in a table so it has the same top margin as the ease buttons
         middle = (
@@ -754,7 +790,9 @@ timerStopped = false;
         self.bottom.web.eval("showQuestion(%s,%d);" % (json.dumps(middle), maxTime))
 
     def _showEaseButtons(self) -> None:
-        middle = self._answerButtons() + self._practice_undo_button()
+        middle = (
+            self._answerButtons() + self._practice_undo_button() + self._tap_marker()
+        )
         self.mw.update_undo_actions()
         conf = self.mw.col.decks.config_dict_for_deck_id(self.card.current_deck_id())
         self.bottom.web.eval(

@@ -85,14 +85,26 @@ struct SyncedSessionView: View {
       sync.schedule()
     }
   }
+  private func reveal() {
+    guard !waiting, !showingAnswer, let card, let deck else { return }
+    act {
+      (ordinal, html) = try deck.card(at: card.position, answer: true)
+      showingAnswer = true
+    }
+  }
+  private func studyTap(_ right: Bool) {
+    guard !waiting else { return }
+    if showingAnswer { grade(right) } else { reveal() }
+  }
   var body: some View {
-    StudyLayout(counts: totals, pass: waiting ? nil : card?.round) {
+    StudyLayout(counts: totals, pass: waiting ? nil : card?.round, onStudyTap: studyTap) {
       if waiting {
         Spacer()
         ProgressView("Opening deck…")
         Spacer()
       } else if let card, let deck {
-        CardView(deck: deck, html: html, ordinal: ordinal).id(ObjectIdentifier(deck))
+        CardView(deck: deck, html: html, ordinal: ordinal,
+                 faceID: "\(card.id):\(card.round):\(showingAnswer)", onStudyTap: studyTap).id(ObjectIdentifier(deck))
         if showingAnswer {
           HStack {
             Button {
@@ -107,12 +119,7 @@ struct SyncedSessionView: View {
             }.tint(.green)
           }.padding(.horizontal)
         } else {
-          Button {
-            act {
-              (ordinal, html) = try deck.card(at: card.position, answer: true)
-              showingAnswer = true
-            }
-          } label: {
+          Button(action: reveal) {
             Text("Show answer").frame(maxWidth: .infinity)
           }.padding(.horizontal)
         }

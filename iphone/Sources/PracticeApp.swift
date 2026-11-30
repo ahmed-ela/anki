@@ -166,6 +166,7 @@ struct CounterRow: View {
 struct StudyLayout<Content: View>: View {
     let counts: PracticeCounts?
     let pass: Int?
+    let onStudyTap: (Bool) -> Void
     @ViewBuilder var content: Content
     @ScaledMetric(relativeTo: .caption) private var footerHeight: CGFloat = 16
 
@@ -184,11 +185,19 @@ struct StudyLayout<Content: View>: View {
                     .lineLimit(1).minimumScaleFactor(0.75)
                     .frame(minHeight: footerHeight)
                     .padding(.top, 2)
+                    .allowsHitTesting(false)
                 }
             }
             .padding(.top, 8)
             .padding(.bottom, pass == nil ? 8 : -extensionBelow)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                if pass != nil {
+                    Color.clear.contentShape(Rectangle())
+                        .onTapGesture { point in onStudyTap(point.x >= area.size.width / 2) }
+                        .accessibilityHidden(true)
+                }
+            }
         }
     }
 }
@@ -233,6 +242,15 @@ struct SessionView: View {
         } catch { self.error = error.localizedDescription }
     }
 
+    private func reveal() {
+        guard let pass, !pass.finished, !showingAnswer else { return }
+        do { try display(pass, answer: true) } catch { self.error = error.localizedDescription }
+    }
+
+    private func studyTap(_ right: Bool) {
+        if showingAnswer { grade(right: right) } else { reveal() }
+    }
+
     private func undo() {
         guard var previous = pass, previous.history?.last != nil else { return }
         do {
@@ -243,7 +261,7 @@ struct SessionView: View {
 
     var body: some View {
         StudyLayout(counts: pass?.counts(total: entry.count),
-                    pass: pass.flatMap { $0.finished ? nil : $0.number }) {
+                    pass: pass.flatMap { $0.finished ? nil : $0.number }, onStudyTap: studyTap) {
             if let pass, let deck {
                 if pass.finished {
                     CounterRow(counts: pass.counts(total: entry.count))
@@ -258,9 +276,10 @@ struct SessionView: View {
                     HStack {
                         Spacer()
                         Text("Card \(pass.index + 1) of \(pass.cards.count)").monospacedDigit()
-                    }.font(.subheadline).foregroundStyle(.secondary).padding(.horizontal)
-                    ProgressView(value: Double(pass.index), total: Double(pass.cards.count)).padding(.horizontal)
-                    CardView(deck: deck, html: html, ordinal: ordinal)
+                    }.font(.subheadline).foregroundStyle(.secondary).padding(.horizontal).allowsHitTesting(false)
+                    ProgressView(value: Double(pass.index), total: Double(pass.cards.count)).padding(.horizontal).allowsHitTesting(false)
+                    CardView(deck: deck, html: html, ordinal: ordinal,
+                             faceID: "\(pass.number):\(pass.cards[pass.index]):\(showingAnswer)", onStudyTap: studyTap)
                     if showingAnswer {
                         HStack {
                             Button { grade(right: false) } label: {
@@ -271,9 +290,7 @@ struct SessionView: View {
                             }.tint(.green)
                         }.padding(.horizontal)
                     } else {
-                        Button {
-                            do { try display(pass, answer: true) } catch { self.error = error.localizedDescription }
-                        } label: { Text("Show answer").frame(maxWidth: .infinity) }.padding(.horizontal)
+                        Button(action: reveal) { Text("Show answer").frame(maxWidth: .infinity) }.padding(.horizontal)
                     }
                 }
             } else { ProgressView() }
